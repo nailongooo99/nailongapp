@@ -1,0 +1,86 @@
+name: nailong · Build iOS IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nailong-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Xcode 27.2 · ${{ matrix.variant }}
+    runs-on: xcode-27
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [full, lite]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 27.2 SDK (strict)
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE=/Applications/Xcode_27.2.app/Contents/Developer
+          if [ ! -d "$XCODE" ]; then
+            XCODE=/Applications/Xcode_27.2.0.app/Contents/Developer
+          fi
+          if [ ! -d "$XCODE" ]; then
+            echo "::error::Xcode 27.2 is not available on this runner."
+            ls /Applications | grep Xcode || true
+            exit 1
+          fi
+          sudo xcode-select --switch "$XCODE"
+          xcodebuild -version
+          xcodebuild -showsdks
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "27.2"
+      - name: Install XcodeGen
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+      - name: Test schedule and JSON domain engine
+        run: bash Scripts/test-domain.sh
+      - name: Test Core Data SQLite persistence
+        run: bash Scripts/test-persistence.sh
+      - name: Build unsigned IPA
+        run: bash Scripts/build-ipa.sh "${{ matrix.variant }}"
+      - name: Upload IPA and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: nailong-v1.0.0-${{ matrix.variant }}-unsigned
+          path: dist/*.ipa*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: github.ref == 'refs/tags/v1.0.0'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nailong-v1.0.0-*-unsigned
+          merge-multiple: true
+          path: dist
+      - name: Publish unsigned IPAs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.0.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v1.0.0 dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create v1.0.0 dist/* --repo "$GITHUB_REPOSITORY" \
+              --title "nailong 1.0.0" \
+              --notes "Unsigned full and lite IPA files. Sign locally before installing. See README for Widget, Share Extension and App Groups requirements." \
+              --verify-tag
+          fi
