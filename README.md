@@ -8,7 +8,7 @@
 
 | 项目 | 配置 |
 | --- | --- |
-| 版本 | 1.0.0 (build 1) |
+| 版本 | 1.0.0 (build 2) |
 | Xcode / iPhoneOS SDK | 27.2 / 27.2 |
 | Deployment Target | iOS 16.0 |
 | Swift | 使用 Xcode 27.2 编译器，Swift 5 语言兼容模式 |
@@ -58,7 +58,7 @@ Full 版仅在签名工具保留并正确签名 `.appex`、且实际 App Group e
 ### 课程
 周课表、月历、课程列表。课程支持名称、教师、教室、颜色、备注、星期、跨节次、任意周次、单双周、学期与节假日、调课、停课、补课和冲突检查。个人事项支持起止时间、全天、多日、完成状态。导出当前学期课表 JSON、CSV、ICS、周课表 PNG。
 
-JSON 导入在课程页左上角菜单；内置可下载的 `course-template.json`，提供验证预览、默认新建学期、可选确认替换同名同日期学期。替换会解除旧课程与笔记的关联，不删除笔记。完整备份请在替换前导出。`docs/course-schema.json` 与 `docs/AI-CONVERSION-PROMPT.md` 可用于 AI 将截图/表格转为 JSON。
+JSON 导入在课程页左上角菜单；同一导入页支持原生文件选择和直接粘贴纯 JSON / 单个 Markdown JSON 代码块，校验与预览均在页面内完成。内置可下载的 `course-template.json`，提供验证预览、默认新建学期、可选确认替换同名同日期学期。替换会解除旧课程与笔记的关联，不删除笔记。完整备份请在替换前导出。`docs/course-schema.json` 与 `docs/AI-CONVERSION-PROMPT.md` 可用于 AI 将截图/表格转为 JSON。
 
 ### 笔记
 自动保存 Markdown 源码，预览标题、粗体、斜体、列表、可勾选任务；插入格式片段、文件夹、标签、搜索、置顶、收藏、课程关联、最近删除及恢复。附件通过文件导入，支持 Quick Look（由系统支持的类型决定）、导出；单个附件最大 15 MB。可导出 Markdown、TXT 和 PDF（PDF 为文本版，不嵌入附件）。它是轻量 Markdown 编辑器，不是 Apple Notes 同等级的完整 WYSIWYG 富文本排版器。附件随完整备份导出。

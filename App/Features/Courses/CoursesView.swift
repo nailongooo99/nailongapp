@@ -7,15 +7,17 @@ struct CoursesView: View {
     @State private var mode = "周课表"
     @State private var selection: Occurrence?
     @State private var edit: CourseSheet?
-    @State private var importing = false
-    @State private var importPreview: ImportPreview?
+    @State private var importNotice: String?
     @State private var export: ExportItem?
     enum CourseSheet: String, Identifiable {
-        case course, term, event, changes
+        case course, term, event, changes, importSchedule
         var id: String { rawValue }
     }
     var body: some View {
         VStack(spacing: 0) {
+            if let notice = importNotice {
+                importSuccessBanner(notice)
+            }
             Picker("视图",selection:$mode) {
                 ForEach(["周课表","月历","课程列表"],id:\.self) { Text($0).tag($0) }
             }.pickerStyle(.segmented).padding([.horizontal,.top])
@@ -30,7 +32,7 @@ struct CoursesView: View {
         .toolbar {
             ToolbarItem(placement:.navigationBarLeading) {
                 Menu {
-                    Button { importing=true } label: { Label("导入 JSON 课表", systemImage: "square.and.arrow.down") }
+                    Button { edit = .importSchedule } label: { Label("导入 JSON 课表", systemImage: "square.and.arrow.down") }
                     Button { template() } label: { Label("下载 JSON 模板", systemImage: "doc.badge.arrow.down") }
                     if store.data.activeSemester != nil {
                         Button("导出 JSON 课表") { exportSchedule(.json) }
@@ -62,20 +64,43 @@ struct CoursesView: View {
                     let start=SchoolClock.at(date,"09:00") ?? date
                     EventEditor(event:PersonalEvent(start:start,end:start.addingTimeInterval(3600)))
                 case .changes: ChangesList()
+                case .importSchedule:
+                    ScheduleImportView(onImported: didImport)
                 }
             }
         }
         .sheet(item:$selection) { item in NavigationStack { OccurrenceDetail(item:item) } }
-        .sheet(item:$importPreview) { p in ScheduleImportSheet(preview:p) }
         .sheet(item:$export) { item in ExportSheet(item:item) }
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
-            do {
-                let raw=try FileAccess.read(result.get(),limit:5_000_000)
-                let file=try NLJSON.decode(ScheduleFile.self,raw)
-                let incoming=try file.materialize()
-                importPreview=ImportPreview(data:incoming)
-            } catch { store.report(error) }
-        }.storeAlert()
+        .storeAlert()
+    }
+
+    private func importSuccessBanner(_ notice: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text(notice)
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                importNotice = nil
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭导入成功提示")
+        }
+        .padding(12)
+        .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal)
+        .padding(.top, 8)
+    }
+
+    private func didImport(_ semester: Semester, _ count: Int) {
+        let now = Date()
+        date = semester.contains(now) ? now : (SchoolClock.parse(semester.startDate) ?? now)
+        mode = "周课表"
+        importNotice = "导入成功：\(semester.name)，共 \(count) 条课程安排。已切换至该学期。"
     }
     var dateControls: some View {
         HStack {
@@ -117,7 +142,14 @@ struct CoursesView: View {
                 }
             } else {
                 EmptyState(icon:"calendar",title:"尚未创建学期",subtitle:"从菜单导入 JSON 课表，或创建一个新学期。")
-                Button("创建学期") { edit = .term }.buttonStyle(.borderedProminent)
+                Button {
+                    edit = .importSchedule
+                } label: {
+                    Label("导入 JSON 课表", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderedProminent)
+                Button("创建学期") { edit = .term }
+                    .buttonStyle(.bordered)
             }
             VStack(alignment:.leading,spacing:8) {
                 Text("本周日程").font(.headline).padding(.top,8)
@@ -476,55 +508,6 @@ private struct WeekGridCourseCard: View {
         }
         .frame(width: width, height: height)
     }
-}
-struct ImportPreview: Identifiable {
-    var id=UUID()
-    var data: NLData
-}
-struct ScheduleImportSheet: View {
-    @EnvironmentObject private var store: AppStore
-    @Environment(\.dismiss) private var dismiss
-    let preview:ImportPreview
-    @State private var replace=false
-    @State private var confirm=false
-    var term:Semester? {preview.data.activeSemester}
-    var body: some View {
-        NavigationStack {
-            List {
-                if let term {
-                    Section("验证通过") {
-                        LabeledContent("学期",value:term.name)
-                        LabeledContent("时间",value:"\(term.startDate) 至 \(term.endDate)")
-                        LabeledContent("节次 / 周数",value:"\(term.periods.count) / \(term.weekCount)")
-                        LabeledContent("课程",value:"\(preview.data.courses.count)")
-                        LabeledContent("调整",value:"\(preview.data.changes.count)")
-                        let conflicts=ScheduleEngine.conflicts(preview.data,semester:term).count
-                        if conflicts>0 { Label("存在 \(conflicts) 处重叠课程，请检查",systemImage:"exclamationmark.triangle").foregroundStyle(.orange) }
-                    }
-                    Section("预览课程") {
-                        ForEach(preview.data.courses) { c in
-                            VStack(alignment:.leading) {
-                                Text(c.name).font(.headline)
-                                Text("\(NLFormat.weekdays[c.weekday-1]) · 第 \(c.startPeriod)–\(c.endPeriod) 节 · \(c.weeks.count) 周").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Section {
-                        Toggle("替换同名且日期相同的学期",isOn:$replace)
-                        Text("默认新建学期并设为当前学期。替换会删除旧课表和调课，保留笔记正文、解除旧课程关联，不影响其他学期。").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            }.navigationTitle("导入预览")
-                .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("取消") {dismiss()} }
-                    ToolbarItem(placement:.confirmationAction) { Button("导入") { if replace {confirm=true} else {runImport()} } }
-                }
-                .confirmationDialog("确认替换同名学期？",isPresented:$confirm,titleVisibility:.visible) {
-                    Button("确认导入",role:.destructive) {runImport()}
-                }.storeAlert()
-        }
-    }
-    func runImport() { if store.importSchedule(preview.data,replaceSameTerm:replace) {dismiss()} }
 }
 struct ChangesList: View {
     @EnvironmentObject private var store:AppStore

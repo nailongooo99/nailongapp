@@ -410,6 +410,53 @@ enum NLJSON {
     }
 }
 
+/// A single entry point for JSON imported from Files or copied from an AI answer.
+enum ScheduleImportDecoder {
+    static let maxBytes = 5_000_000
+
+    static func decode(_ data: Data) throws -> NLData {
+        try NLValidate.check(data.count <= maxBytes, "课表文件不能超过 5 MB")
+        try NLValidate.check(!data.isEmpty, "文件为空")
+        // First try standard JSON, preserving JSONDecoder's supported encodings.
+        if let file = try? NLJSON.decode(ScheduleFile.self, data) {
+            return try file.materialize()
+        }
+        // Also accept a single Markdown JSON fence, including a UTF-8/UTF-16 BOM.
+        let text: String?
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            text = String(data: data, encoding: .utf16)
+        } else {
+            text = String(data: data, encoding: .utf8)
+        }
+        if let text {
+            return try decode(text)
+        }
+        // Preserve JSONDecoder's support for other standard JSON encodings.
+        return try NLJSON.decode(ScheduleFile.self, data).materialize()
+    }
+
+    static func decode(_ input: String) throws -> NLData {
+        try NLValidate.check(input.utf8.count <= maxBytes, "JSON 文本不能超过 5 MB")
+        let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+        var text = input.trimmingCharacters(in: trim)
+        try NLValidate.check(!text.isEmpty, "请先选择文件或粘贴 JSON 文本")
+        if text.hasPrefix("```") {
+            let lines = text.components(separatedBy: .newlines)
+            let first = lines.first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+            let last = lines.last?.trimmingCharacters(in: .whitespaces) ?? ""
+            try NLValidate.check(lines.count >= 3 &&
+                (first == "```json" || first == "```") && last == "```",
+                "请粘贴完整的 JSON，或包含在一组 ```json 代码围栏中的内容")
+            text = lines.dropFirst().dropLast().joined(separator: "\n")
+                .trimmingCharacters(in: trim)
+        }
+        try NLValidate.check(text.hasPrefix("{") && text.hasSuffix("}"),
+            "课表必须是完整的 JSON 对象（以 { 开始、以 } 结束），请勿粘贴额外说明")
+        let file = try NLJSON.decode(ScheduleFile.self, Data(text.utf8))
+        return try file.materialize()
+    }
+}
+
 struct WidgetSnapshot: Codable {
     var generatedAt: Date
     var semester: String

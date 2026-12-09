@@ -232,9 +232,9 @@ final class AppStore: ObservableObject {
             else { d.notes.append(note) }
         }
     }
-    func importSchedule(_ incoming: NLData, replaceSameTerm: Bool) -> Bool {
-        guard let s = incoming.activeSemester else { return false }
-        return perform { d in
+    func importSchedule(_ incoming: NLData, replaceSameTerm: Bool) throws {
+        guard let s = incoming.activeSemester else { throw NLFailure("导入数据缺少学期") }
+        try commit { d in
             let same = d.semesters.filter { $0.name == s.name && $0.startDate == s.startDate && $0.endDate == s.endDate }
             if !same.isEmpty {
                 guard replaceSameTerm else { throw NLFailure("同名、同起止日期学期已经存在；如需替换请选择替换模式") }

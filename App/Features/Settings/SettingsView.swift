@@ -238,7 +238,7 @@ struct BackupSettings:View{
                         exporting=ExportItem(name:"nailong-\(FileAccess.safeName(s.name)).json",type:.json,data:try NLJSON.encode(ScheduleFile.make(store.data,s)))
                     }catch{store.report(error)}
                 }
-                Text("导入请前往课程页左上角菜单。模板可交给 AI，将课程表图片、文字或表格转换成符合 schemaVersion 1 的 JSON 文件。").font(.footnote).foregroundStyle(.secondary)
+                Text("导入请前往课程页左上角菜单 → 导入 JSON 课表。可选择文件，也可直接粘贴 AI 生成的 JSON 文本；两种方式均会先显示校验预览。").font(.footnote).foregroundStyle(.secondary)
             }
             Section("完整数据备份"){
                 Button{backup()}label:{Label("导出完整备份",systemImage:"square.and.arrow.up")}

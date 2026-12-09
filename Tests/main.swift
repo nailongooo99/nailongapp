@@ -93,6 +93,57 @@ do {
     let emptyRaw=try Data(contentsOf:templateURL.deletingLastPathComponent().appendingPathComponent("course-template-empty.json"))
     let emptyTerm=try NLJSON.decode(ScheduleFile.self,emptyRaw).materialize()
     expect(emptyTerm.courses.isEmpty && emptyTerm.activeSemester != nil, "empty template is valid")
+
+    // Both file selection and direct paste use this same decoder.
+    let plainText = String(decoding: raw, as: UTF8.self)
+    let fileImport = try ScheduleImportDecoder.decode(raw)
+    expect(fileImport.courses.count == d.courses.count, "file import decoder")
+    let pasteImport = try ScheduleImportDecoder.decode(plainText)
+    expect(pasteImport.courses.count == d.courses.count, "paste import decoder")
+    expect(pasteImport.activeSemester?.name == term.name, "paste preserves semester")
+    let fenced = " \n```JSON\r\n" + plainText + "\r\n```\n "
+    let fencedImport = try ScheduleImportDecoder.decode(fenced)
+    expect(fencedImport.courses.count == d.courses.count, "Markdown JSON fence")
+    let noLanguage = try ScheduleImportDecoder.decode("```\n" + plainText + "\n```")
+    expect(noLanguage.changes.count == d.changes.count, "unlabeled code fence")
+    let fencedFile = try ScheduleImportDecoder.decode(Data(fenced.utf8))
+    expect(fencedFile.courses.count == d.courses.count, "text file with fence")
+    let utf8BOM = Data([0xEF, 0xBB, 0xBF]) + raw
+    let bomImport = try ScheduleImportDecoder.decode(utf8BOM)
+    expect(bomImport.courses.count == d.courses.count, "UTF-8 BOM")
+    let utf16Import = try ScheduleImportDecoder.decode(plainText.data(using: .utf16)!)
+    expect(utf16Import.courses.count == d.courses.count, "UTF-16 JSON")
+    let fencedUTF16 = try ScheduleImportDecoder.decode(fenced.data(using: .utf16)!)
+    expect(fencedUTF16.courses.count == d.courses.count, "UTF-16 fenced text")
+    let trimmed = try ScheduleImportDecoder.decode("\u{FEFF}\n " + plainText + " \n")
+    expect(trimmed.courses.count == d.courses.count, "paste BOM and whitespace")
+    rejects("empty clipboard") { _ = try ScheduleImportDecoder.decode(" \n ") }
+    rejects("empty file") { _ = try ScheduleImportDecoder.decode(Data()) }
+    rejects("incomplete fence") { _ = try ScheduleImportDecoder.decode("```json\n" + plainText) }
+    rejects("additional prose") { _ = try ScheduleImportDecoder.decode("Here is your schedule:\n" + plainText) }
+    rejects("truncated JSON") { _ = try ScheduleImportDecoder.decode(String(plainText.dropLast(5))) }
+    rejects("wrong schema via paste") {
+        var wrong = template
+        wrong.schemaVersion = 99
+        let text = String(decoding: try NLJSON.encode(wrong), as: UTF8.self)
+        _ = try ScheduleImportDecoder.decode(text)
+    }
+    rejects("invalid course via file") {
+        var wrong = template
+        wrong.courses[0].weekday = 8
+        _ = try ScheduleImportDecoder.decode(NLJSON.encode(wrong))
+    }
+    rejects("oversized input") {
+        _ = try ScheduleImportDecoder.decode(Data(repeating: 0x20, count: ScheduleImportDecoder.maxBytes + 1))
+    }
+    rejects("oversized paste") {
+        _ = try ScheduleImportDecoder.decode(String(repeating: " ", count: ScheduleImportDecoder.maxBytes + 1))
+    }
+    // An optional local path permits testing a real timetable without distributing it.
+    if CommandLine.arguments.count > 2 {
+        let real = try ScheduleImportDecoder.decode(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        print("External timetable validated: \(real.courses.count) course records, \(real.activeSemester?.periods.count ?? 0) periods.")
+    }
     print("PASS: \(assertions) schedule, import, backup and privacy assertions.")
 } catch {
     fputs("FAIL: \(error)\n",stderr);exit(1)
