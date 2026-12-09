@@ -10,3 +10,7 @@
 - Domain test harness and device acceptance checklist.
 
 Source delivery; GitHub macOS build and on-device acceptance still required.
+
+### 1.0.0 — buildfix1
+- Split WeekGrid into small typed subviews to address the Swift compiler type-check timeout reported in both CI jobs.
+- No changes to app version or features. Apple SDK build must be rerun.

@@ -240,58 +240,241 @@ struct CoursesView: View {
         } catch { store.report(error) }
     }
 }
+// Keep view builders small: calculate geometry before constructing SwiftUI views.
+// This also keeps the same grid usable by the PNG exporter.
+private enum WeekGridMetrics {
+    static let column: CGFloat = 83
+    static let cell: CGFloat = 58
+    static let spacing: CGFloat = 2
+    static let headerHeight: CGFloat = 40
+    static let axisWidth: CGFloat = 48
+    static var stride: CGFloat { cell + spacing }
+}
+
 struct WeekGrid: View {
     let term: Semester
     let dates: [Date]
     let items: [Occurrence]
-    var onSelect: ((Occurrence)->Void)?
-    let column: CGFloat=83
-    let cell: CGFloat=58
+    var onSelect: ((Occurrence) -> Void)? = nil
+
     var body: some View {
-        HStack(alignment:.top,spacing:2) {
-            VStack(spacing:2) {
-                Text("节次").font(.caption2).frame(width:48,height:40)
-                ForEach(term.periods) { p in
-                    VStack(spacing:2) {
-                        Text("\(p.number)").font(.subheadline.bold())
-                        Text(p.start).font(.system(size:9)).monospacedDigit()
-                        Text(p.end).font(.system(size:9)).monospacedDigit()
-                    }.frame(width:48,height:cell).foregroundStyle(.secondary)
-                }
+        HStack(alignment: .top, spacing: WeekGridMetrics.spacing) {
+            WeekGridPeriodAxis(periods: term.periods)
+            ForEach(dates, id: \.self) { day in
+                WeekGridDayColumn(
+                    day: day,
+                    periods: term.periods,
+                    items: courses(on: day),
+                    onSelect: onSelect
+                )
             }
-            ForEach(dates,id:\.self) { day in
-                let current=SchoolClock.calendar.isDateInToday(day)
-                let all=items.filter{SchoolClock.calendar.isDate($0.start,inSameDayAs:day)}
-                VStack(spacing:2) {
-                    VStack(spacing:3) {
-                        Text(NLFormat.weekdays[SchoolClock.weekday(day)-1]).font(.caption2)
-                        Text("\(SchoolClock.calendar.component(.day,from:day))").font(.subheadline.bold())
-                    }.frame(width:column,height:40).foregroundStyle(current ? Color.accentColor : Color.primary)
-                    ZStack(alignment:.topLeading) {
-                        VStack(spacing:2) {
-                            ForEach(term.periods) { _ in
-                                RoundedRectangle(cornerRadius:6).fill(Color.secondary.opacity(current ? 0.09 : 0.045)).frame(width:column,height:cell)
-                            }
-                        }
-                        ForEach(all) { item in
-                            let first=item.firstPeriod ?? 1
-                            let last=item.lastPeriod ?? first
-                            let overlap=all.filter{($0.firstPeriod ?? 1)<=last && ($0.lastPeriod ?? 1)>=first}
-                            let slot=overlap.firstIndex(where:{$0.id==item.id}) ?? 0
-                            let width=column/CGFloat(max(1,overlap.count))
-                            Button { onSelect?(item) } label: {
-                                VStack(alignment:.leading,spacing:4) {
-                                    Text(item.title).font(.caption.weight(.semibold)).lineLimit(3)
-                                    if !item.location.isEmpty { Text(item.location).font(.system(size:10)).lineLimit(2) }
-                                }.foregroundStyle(Color.primary).padding(5).frame(width:max(10,width-1),height:max(20,CGFloat(last-first+1)*(cell+2)-2),alignment:.topLeading)
-                                    .background(Color(hex:item.color).opacity(0.30),in:RoundedRectangle(cornerRadius:7))
-                                    .overlay(alignment:.leading){RoundedRectangle(cornerRadius:3).fill(Color(hex:item.color)).frame(width:3)}
-                            }.buttonStyle(.plain).offset(x:CGFloat(slot)*width,y:CGFloat(first-1)*(cell+2))
-                        }
-                    }
-                }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func courses(on day: Date) -> [Occurrence] {
+        let calendar = SchoolClock.calendar
+        return items.filter { calendar.isDate($0.start, inSameDayAs: day) }
+    }
+}
+
+private struct WeekGridPeriodAxis: View {
+    let periods: [Period]
+
+    var body: some View {
+        VStack(spacing: WeekGridMetrics.spacing) {
+            Text("节次")
+                .font(.caption2)
+                .frame(width: WeekGridMetrics.axisWidth, height: WeekGridMetrics.headerHeight)
+            ForEach(periods) { period in
+                WeekGridPeriodLabel(period: period)
             }
-        }.padding(.vertical,8)
+        }
+    }
+}
+
+private struct WeekGridPeriodLabel: View {
+    let period: Period
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(String(period.number))
+                .font(.subheadline.bold())
+            Text(period.start)
+                .font(.system(size: 9))
+                .monospacedDigit()
+            Text(period.end)
+                .font(.system(size: 9))
+                .monospacedDigit()
+        }
+        .frame(width: WeekGridMetrics.axisWidth, height: WeekGridMetrics.cell)
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct WeekGridPlacement: Identifiable {
+    let item: Occurrence
+    let width: CGFloat
+    let height: CGFloat
+    let x: CGFloat
+    let y: CGFloat
+
+    var id: String { item.id }
+}
+
+private struct WeekGridDayColumn: View {
+    let day: Date
+    let periods: [Period]
+    let items: [Occurrence]
+    let onSelect: ((Occurrence) -> Void)?
+
+    private var isToday: Bool {
+        SchoolClock.calendar.isDateInToday(day)
+    }
+
+    private var weekdayTitle: String {
+        NLFormat.weekdays[SchoolClock.weekday(day) - 1]
+    }
+
+    private var dayTitle: String {
+        String(SchoolClock.calendar.component(.day, from: day))
+    }
+
+    private var headerColor: Color {
+        isToday ? Color.accentColor : Color.primary
+    }
+
+    private var cellColor: Color {
+        let opacity: Double = isToday ? 0.09 : 0.045
+        return Color.secondary.opacity(opacity)
+    }
+
+    // Ordinary Swift function, outside the ViewBuilder. The overlap behavior
+    // and dimensions match the previous WeekGrid implementation.
+    private func makePlacements() -> [WeekGridPlacement] {
+        var result: [WeekGridPlacement] = []
+        for item in items {
+            let first: Int = item.firstPeriod ?? 1
+            let last: Int = item.lastPeriod ?? first
+            let overlapping: [Occurrence] = items.filter { candidate in
+                let candidateFirst: Int = candidate.firstPeriod ?? 1
+                let candidateLast: Int = candidate.lastPeriod ?? 1
+                return candidateFirst <= last && candidateLast >= first
+            }
+            let slot: Int = overlapping.firstIndex { $0.id == item.id } ?? 0
+            let laneCount: Int = max(1, overlapping.count)
+            let laneWidth: CGFloat = WeekGridMetrics.column / CGFloat(laneCount)
+            let span: CGFloat = CGFloat(last - first + 1)
+            let width: CGFloat = max(10.0, laneWidth - 1.0)
+            let height: CGFloat = max(20.0, span * WeekGridMetrics.stride - 2.0)
+            let x: CGFloat = CGFloat(slot) * laneWidth
+            let y: CGFloat = CGFloat(first - 1) * WeekGridMetrics.stride
+            result.append(WeekGridPlacement(
+                item: item, width: width, height: height, x: x, y: y
+            ))
+        }
+        return result
+    }
+
+    private var header: some View {
+        VStack(spacing: 3) {
+            Text(weekdayTitle).font(.caption2)
+            Text(dayTitle).font(.subheadline.bold())
+        }
+        .frame(width: WeekGridMetrics.column, height: WeekGridMetrics.headerHeight)
+        .foregroundStyle(headerColor)
+    }
+
+    private var backgroundCells: some View {
+        VStack(spacing: WeekGridMetrics.spacing) {
+            ForEach(periods) { _ in
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(cellColor)
+                    .frame(width: WeekGridMetrics.column, height: WeekGridMetrics.cell)
+            }
+        }
+    }
+
+    private var grid: some View {
+        ZStack(alignment: .topLeading) {
+            backgroundCells
+            ForEach(makePlacements()) { placement in
+                WeekGridCourseButton(placement: placement, onSelect: onSelect)
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: WeekGridMetrics.spacing) {
+            header
+            grid
+        }
+    }
+}
+
+private struct WeekGridCourseButton: View {
+    let placement: WeekGridPlacement
+    let onSelect: ((Occurrence) -> Void)?
+
+    var body: some View {
+        Button {
+            onSelect?(placement.item)
+        } label: {
+            WeekGridCourseCard(
+                item: placement.item,
+                width: placement.width,
+                height: placement.height
+            )
+        }
+        .buttonStyle(.plain)
+        .offset(x: placement.x, y: placement.y)
+    }
+}
+
+private struct WeekGridCourseCard: View {
+    let item: Occurrence
+    let width: CGFloat
+    let height: CGFloat
+
+    private var courseColor: Color {
+        Color(hex: item.color)
+    }
+
+    private var cardText: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(3)
+            if !item.location.isEmpty {
+                Text(item.location)
+                    .font(.system(size: 10))
+                    .lineLimit(2)
+            }
+        }
+        .foregroundStyle(Color.primary)
+        .padding(5)
+        .frame(width: width, height: height, alignment: .topLeading)
+    }
+
+    private var stripe: some View {
+        RoundedRectangle(cornerRadius: 3)
+            .fill(courseColor)
+            .frame(width: 3, height: height)
+    }
+
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 7)
+            .fill(courseColor.opacity(0.30))
+            .frame(width: width, height: height)
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            cardBackground
+            cardText
+            stripe
+        }
+        .frame(width: width, height: height)
     }
 }
 struct ImportPreview: Identifiable {
