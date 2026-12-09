@@ -144,6 +144,13 @@ do {
         let real = try ScheduleImportDecoder.decode(Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
         print("External timetable validated: \(real.courses.count) course records, \(real.activeSemester?.periods.count ?? 0) periods.")
     }
+    // Imported semesters outside "today" must still open on visible courses.
+    expect(SchoolClock.day(term.focusDate(today: date("2030-01-01"))) == term.startDate, "focus date after term")
+    expect(SchoolClock.day(term.focusDate(today: date("2020-01-01"))) == term.startDate, "focus date before term")
+    expect(SchoolClock.day(term.focusDate(today: date("2027-04-14"))) == "2027-04-14", "focus date inside term")
+    let firstClass = ScheduleEngine.nextCourseDate(d, semester: term, onOrAfter: date("2027-02-01"))
+    expect(firstClass != nil && SchoolClock.day(firstClass!) >= term.startDate, "next course date found")
+    expect(ScheduleEngine.nextCourseDate(d, semester: term, onOrAfter: date("2030-01-01")) == nil, "no course after term")
     print("PASS: \(assertions) schedule, import, backup and privacy assertions.")
 } catch {
     fputs("FAIL: \(error)\n",stderr);exit(1)

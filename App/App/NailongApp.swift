@@ -23,6 +23,8 @@ final class NailongDelegate: NSObject, UIApplicationDelegate, UNUserNotification
 }
 extension Notification.Name {
     static let nailongOpenOccurrence = Notification.Name("nailongOpenOccurrence")
+    /// Ask the root view to open the "日程" tab with a new-event editor.
+    static let nailongNewScheduleEvent = Notification.Name("nailongNewScheduleEvent")
 }
 @main
 struct NailongApp: App {
@@ -37,7 +39,7 @@ struct NailongApp: App {
         }
     }
 }
-enum RootTab: Hashable { case home, courses, notes, settings }
+enum RootTab: Hashable { case home, courses, calendar, notes, settings }
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var phase
@@ -54,12 +56,13 @@ struct RootView: View {
                     Text("无法打开数据库").font(.headline)
                     Text(error).foregroundStyle(.secondary).font(.footnote)
                     Text("为保护现有数据，软件不会自动删除或重建数据库。").font(.footnote)
-                    Button("重试") { store.load(); store.refresh() }.buttonStyle(.borderedProminent)
+                    Button("重试", icon: "arrow.clockwise") { store.load(); store.refresh() }.buttonStyle(.borderedProminent)
                 }.padding(30)
             } else if !(store.data.settings.appLock && locked) {
                 TabView(selection: $tab) {
                     NavigationStack { HomeView() }.tabItem { Label("主页", systemImage: "house") }.tag(RootTab.home)
-                    NavigationStack { CoursesView() }.tabItem { Label("课程", systemImage: "calendar") }.tag(RootTab.courses)
+                    NavigationStack { CoursesView() }.tabItem { Label("课程", systemImage: "graduationcap") }.tag(RootTab.courses)
+                    NavigationStack { CalendarTabView() }.tabItem { Label("日程", systemImage: "calendar") }.tag(RootTab.calendar)
                     NavigationStack { NotesView() }.tabItem { Label("笔记", systemImage: "note.text") }.tag(RootTab.notes)
                     NavigationStack { SettingsView() }.tabItem { Label("设置", systemImage: "gearshape") }.tag(RootTab.settings)
                 }
@@ -91,10 +94,15 @@ struct RootView: View {
             if let id = event.object as? String { open(id) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nailongShortcut)) { _ in applyShortcut() }
+        .onReceive(NotificationCenter.default.publisher(for: .nailongNewScheduleEvent)) { _ in
+            tab = .calendar
+            SystemCalendarModel.shared.wantsNewEvent = true
+        }
         .onOpenURL { url in
             guard url.scheme == "nailong" else { return }
             if url.host == "notes" { tab = .notes }
             else if url.host == "courses" { tab = .courses }
+            else if url.host == "schedule" { tab = .calendar }
             else if url.host == "calendar" || url.host == "occurrence" { open(url.lastPathComponent) }
             else { tab = .home }
         }
@@ -112,7 +120,7 @@ struct RootView: View {
     func applyShortcut() {
         guard let route = UserDefaults.standard.string(forKey: "nailong.shortcut.route") else { return }
         UserDefaults.standard.removeObject(forKey: "nailong.shortcut.route")
-        tab = route == "notes" ? .notes : route == "courses" ? .courses : .home
+        tab = route == "notes" ? .notes : route == "courses" ? .courses : route == "calendar" ? .calendar : .home
     }
     func unlock() {
         authenticating = true

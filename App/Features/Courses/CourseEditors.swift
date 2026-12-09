@@ -15,12 +15,12 @@ struct SemesterEditor: View {
                 Text("第一周从起始日期所在的周一计算；起始日期前不生成课程。").font(.footnote).foregroundStyle(.secondary)
             }
             Section("课表时间") {
-                NavigationLink("设置节数与时间") { PeriodEditor(periods: $term.periods) }
+                NavigationLink { PeriodEditor(periods: $term.periods) } label: { Label("设置节数与时间", systemImage: "clock") }
                 LabeledContent("每日节数", value: "\(term.periods.count)")
             }
             Section("节假日 / 停课日期") {
                 DatePicker("日期", selection: $newHoliday, displayedComponents: .date)
-                Button("加入停课日期") {
+                Button("加入停课日期", icon: "calendar.badge.minus") {
                     let key = SchoolClock.day(newHoliday)
                     if term.contains(newHoliday), !term.holidays.contains(key) { term.holidays.append(key); term.holidays.sort() }
                     else { store.message = "日期必须在学期内且不能重复" }
@@ -38,9 +38,9 @@ struct SemesterEditor: View {
         .navigationTitle("学期")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("取消", icon: "xmark") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { if store.saveTerm(term) { dismiss() } }
+                Button("保存", icon: "checkmark") { if store.saveTerm(term) { dismiss() } }
             }
         }
         .storeAlert()
@@ -56,7 +56,7 @@ struct PeriodEditor: View {
         Form {
             Section {
                 Stepper("每日 \(periods.count) 节", value: Binding(get: { periods.count }, set: resize), in: 1...24)
-                Button("恢复默认节次") { periods = Period.standard }
+                Button("恢复默认节次", icon: "arrow.counterclockwise") { periods = Period.standard }
             }
             Section("各节时间") {
                 ForEach(periods.indices, id: \.self) { i in
@@ -115,13 +115,13 @@ struct CourseEditor: View {
             }
             Section("教学周") {
                 HStack {
-                    Button("全选") { course.weeks = Array(1...max(1,semester.weekCount)) }
+                    Button("全选", icon: "checkmark.circle") { course.weeks = Array(1...max(1,semester.weekCount)) }
                     Spacer()
-                    Button("单周") { course.weeks = Array(1...max(1,semester.weekCount)).filter { $0 % 2 == 1 } }
+                    Button("单周", icon: "1.circle") { course.weeks = Array(1...max(1,semester.weekCount)).filter { $0 % 2 == 1 } }
                     Spacer()
-                    Button("双周") { course.weeks = Array(1...max(1,semester.weekCount)).filter { $0 % 2 == 0 } }
+                    Button("双周", icon: "2.circle") { course.weeks = Array(1...max(1,semester.weekCount)).filter { $0 % 2 == 0 } }
                     Spacer()
-                    Button("清空") { course.weeks = [] }
+                    Button("清空", icon: "eraser") { course.weeks = [] }
                 }.buttonStyle(.borderless)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(),spacing:6),count:6),spacing:8) {
                     ForEach(1...max(1,semester.weekCount),id:\.self) { week in
@@ -139,12 +139,12 @@ struct CourseEditor: View {
             }
         }.navigationTitle("编辑课程").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("保存") { validate() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消", icon: "xmark") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("保存", icon: "checkmark") { validate() } }
             }
             .confirmationDialog("检测到 \(conflictCount) 处课程冲突", isPresented: $showConflict, titleVisibility: .visible) {
-                Button("仍然保存") { save() }
-                Button("返回编辑", role:.cancel) {}
+                Button("仍然保存", icon: "checkmark") { save() }
+                Button("返回编辑", icon: "pencil", role:.cancel) {}
             } message: { Text("冲突课程会继续显示，请确认是否为实际并行安排。") }
             .storeAlert()
     }
@@ -189,9 +189,9 @@ struct EventEditor: View {
             }
         }.navigationTitle("个人日程").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.cancellationAction) { Button("取消", icon: "xmark") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("保存") {
+                    Button("保存", icon: "checkmark") {
                         if event.allDay { event.start = SchoolClock.calendar.startOfDay(for:event.start); event.end = SchoolClock.calendar.startOfDay(for:event.end) }
                         if store.saveEvent(event) { dismiss() }
                     }
@@ -226,15 +226,15 @@ struct ChangeEditor: View {
             }
             if store.data.changes.contains(where:{$0.id==change.id}) {
                 Section {
-                    Button("撤销本次调整",role:.destructive) {
+                    Button("撤销本次调整", icon: "arrow.uturn.backward", role:.destructive) {
                         if store.perform({ $0.changes.removeAll { $0.id == change.id } }) { dismiss() }
                     }
                 }
             }
         }.navigationTitle("调整单次课程").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement:.confirmationAction) { Button("保存") {
+                ToolbarItem(placement:.cancellationAction) { Button("取消", icon: "xmark") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) { Button("保存", icon: "checkmark") {
                     if store.perform({d in d.changes.removeAll{$0.courseID==change.courseID && $0.originalDate==change.originalDate}; d.changes.append(change)}) { dismiss() }
                 } }
             }.storeAlert()
@@ -268,13 +268,13 @@ struct OccurrenceDetail: View {
                 Section("课程") {
                     LabeledContent("所属学期",value:term.name)
                     LabeledContent("周次",value:course.weeks.map(String.init).joined(separator:", "))
-                    Button("编辑重复课程") { sheet = .course }
-                    Button("单次停课 / 调课") { sheet = .change }
-                    Button("新建关联笔记") { sheet = .note }
+                    Button("编辑重复课程", icon: "pencil") { sheet = .course }
+                    Button("单次停课 / 调课", icon: "calendar.badge.exclamationmark") { sheet = .change }
+                    Button("新建关联笔记", icon: "note.text.badge.plus") { sheet = .note }
                     if store.data.settings.liveActivities && item.end>Date() {
-                        Button("启动实时活动") { store.startLive(item) }
+                        Button("启动实时活动", icon: "timer") { store.startLive(item) }
                         if #available(iOS 26.0,*), item.start.addingTimeInterval(-Double(store.data.settings.liveLead*60))>Date() {
-                            Button("预约实时活动") { store.startLive(item,scheduled:true) }
+                            Button("预约实时活动", icon: "clock.badge.checkmark") { store.startLive(item,scheduled:true) }
                         }
                     }
                 }
@@ -286,17 +286,17 @@ struct OccurrenceDetail: View {
                 }
             } else if let event {
                 Section {
-                    Button("编辑事项") { sheet = .event }
-                    Button(event.done ? "标记未完成" : "标记完成") {
+                    Button("编辑事项", icon: "pencil") { sheet = .event }
+                    Button(event.done ? "标记未完成" : "标记完成", icon: event.done ? "circle" : "checkmark.circle") {
                         store.perform { d in if let i=d.events.firstIndex(where:{$0.id==event.id}) { d.events[i].done.toggle() } }
                     }
                 }
             }
             Section { Button(item.courseID == nil ? "删除事项" : "删除整个重复课程",role:.destructive) { delete=true } }
         }.navigationTitle("详情").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭", icon: "xmark") { dismiss() } } }
             .confirmationDialog("确认删除？",isPresented:$delete,titleVisibility:.visible) {
-                Button("删除",role:.destructive) {
+                Button("删除", icon: "trash", role:.destructive) {
                     if let id=item.courseID { store.deleteCourse(id) }
                     if let id=item.eventID { store.perform{$0.events.removeAll{$0.id==id}} }
                     dismiss()

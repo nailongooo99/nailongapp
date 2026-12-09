@@ -50,8 +50,8 @@ struct NotesView: View {
                         Button(role:.destructive){delete=note}label:{Label("永久删除",systemImage:"trash")}
                     }
                     .contextMenu {
-                        Button("恢复"){restore(note)}
-                        Button("永久删除",role:.destructive){delete=note}
+                        Button("恢复", icon: "arrow.uturn.backward"){restore(note)}
+                        Button("永久删除", icon: "trash", role:.destructive){delete=note}
                     }
                 } else {
                     NavigationLink { NoteEditor(note:note,presented:false) } label:{noteRow(note)}
@@ -77,8 +77,8 @@ struct NotesView: View {
             .sheet(item:$create){ n in NavigationStack { NoteEditor(note:n) } }
             .sheet(isPresented:$folders){NavigationStack{FolderManager()}}
             .alert("永久删除笔记？",isPresented:Binding(get:{delete != nil},set:{if !$0 {delete=nil}})) {
-                Button("永久删除",role:.destructive) {if let n=delete{store.perform{$0.notes.removeAll{$0.id==n.id}}};delete=nil}
-                Button("取消",role:.cancel){delete=nil}
+                Button("永久删除", icon: "trash", role:.destructive) {if let n=delete{store.perform{$0.notes.removeAll{$0.id==n.id}}};delete=nil}
+                Button("取消", icon: "xmark", role:.cancel){delete=nil}
             } message:{Text("笔记和所有附件将永久删除。")}
     }
     func noteRow(_ n:Note)->some View {
@@ -112,7 +112,7 @@ struct FolderManager: View {
         List {
             Section("新建文件夹") {
                 TextField("名称",text:$newName)
-                Button("创建"){
+                Button("创建", icon: "plus"){
                     let name=newName.trimmingCharacters(in:.whitespacesAndNewlines)
                     if !name.isEmpty,store.perform({$0.folders.append(NoteFolder(name:name))}){newName=""}
                 }.disabled(newName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
@@ -124,21 +124,21 @@ struct FolderManager: View {
                         Spacer()
                         Text("\(store.data.notes.filter{$0.folderID==f.id && $0.deleted==nil}.count)").foregroundStyle(.secondary)
                         Menu {
-                            Button("重命名"){rename=f}
-                            Button("删除",role:.destructive){delete=f}
+                            Button("重命名", icon: "pencil"){rename=f}
+                            Button("删除", icon: "trash", role:.destructive){delete=f}
                         }label:{Image(systemName:"ellipsis.circle")}
                     }
                 }
             }
         }.navigationTitle("文件夹")
-            .toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){dismiss()}}}
+            .toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭", icon: "xmark"){dismiss()}}}
             .sheet(item:$rename){f in NavigationStack{FolderRename(folder:f)}}
             .alert("删除文件夹？",isPresented:Binding(get:{delete != nil},set:{if !$0{delete=nil}})){
-                Button("删除",role:.destructive){
+                Button("删除", icon: "trash", role:.destructive){
                     if let f=delete{store.perform{d in d.folders.removeAll{$0.id==f.id};for i in d.notes.indices where d.notes[i].folderID==f.id{d.notes[i].folderID=nil}}}
                     delete=nil
                 }
-                Button("取消",role:.cancel){delete=nil}
+                Button("取消", icon: "xmark", role:.cancel){delete=nil}
             }message:{Text("文件夹中的笔记将保留，并移动至未分类。")}.storeAlert()
     }
 }
@@ -150,8 +150,8 @@ struct FolderRename:View {
         Form{TextField("名称",text:$folder.name)}
             .navigationTitle("重命名")
             .toolbar{
-                ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}
-                ToolbarItem(placement:.confirmationAction){Button("保存"){
+                ToolbarItem(placement:.cancellationAction){Button("取消", icon: "xmark"){dismiss()}}
+                ToolbarItem(placement:.confirmationAction){Button("保存", icon: "checkmark"){
                     if store.perform({d in if let i=d.folders.firstIndex(where:{$0.id==folder.id}){d.folders[i]=folder}}){dismiss()}
                 }}
             }.storeAlert()
@@ -184,16 +184,16 @@ struct NoteEditor:View {
                 }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
                 Divider()
                 HStack{
-                    Button(preview ? "编辑正文" : "预览 Markdown"){preview.toggle()}.buttonStyle(.bordered)
+                    Button(preview ? "编辑正文" : "预览 Markdown", icon: preview ? "pencil" : "eye"){preview.toggle()}.buttonStyle(.bordered)
                     Spacer()
                     if !preview{
                         Menu{
-                            Button("标题"){insert("\n## 标题\n")}
-                            Button("粗体"){insert("**粗体文字**")}
-                            Button("斜体"){insert("*斜体文字*")}
-                            Button("无序列表"){insert("\n- 列表项\n")}
-                            Button("待办清单"){insert("\n- [ ] 待办事项\n")}
-                            Button("代码块"){insert("\n```\n代码\n```\n")}
+                            Button("标题", icon: "textformat.size"){insert("\n## 标题\n")}
+                            Button("粗体", icon: "bold"){insert("**粗体文字**")}
+                            Button("斜体", icon: "italic"){insert("*斜体文字*")}
+                            Button("无序列表", icon: "list.bullet"){insert("\n- 列表项\n")}
+                            Button("待办清单", icon: "checklist"){insert("\n- [ ] 待办事项\n")}
+                            Button("代码块", icon: "chevron.left.forwardslash.chevron.right"){insert("\n```\n代码\n```\n")}
                         }label:{Label("格式",systemImage:"textformat")}
                     }
                 }
@@ -230,9 +230,9 @@ struct NoteEditor:View {
                         }
                         Spacer()
                         Menu{
-                            Button("预览"){showAttachment(a)}
-                            Button("导出"){export=ExportItem(name:FileAccess.safeName(a.name),type:UTType(filenameExtension:(a.name as NSString).pathExtension) ?? .data,data:a.data)}
-                            Button("移除",role:.destructive){note.attachments.removeAll{$0.id==a.id}}
+                            Button("预览", icon: "eye"){showAttachment(a)}
+                            Button("导出", icon: "square.and.arrow.up"){export=ExportItem(name:FileAccess.safeName(a.name),type:UTType(filenameExtension:(a.name as NSString).pathExtension) ?? .data,data:a.data)}
+                            Button("移除", icon: "minus.circle", role:.destructive){note.attachments.removeAll{$0.id==a.id}}
                         }label:{Image(systemName:"ellipsis.circle")}
                     }
                 }
@@ -241,13 +241,13 @@ struct NoteEditor:View {
         }.navigationTitle("笔记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar{
-                if presented {ToolbarItem(placement:.cancellationAction){Button("关闭"){if flush(){dismiss()}}}}
+                if presented {ToolbarItem(placement:.cancellationAction){Button("关闭", icon: "xmark"){if flush(){dismiss()}}}}
                 ToolbarItem(placement:.navigationBarTrailing){
                     Menu{
-                        Button("保存"){_ = flush()}
-                        Button("导出 Markdown"){exportNote(.plainText,suffix:"md")}
-                        Button("导出 TXT"){exportNote(.plainText,suffix:"txt")}
-                        Button("导出 PDF"){exportNote(.pdf,suffix:"pdf")}
+                        Button("保存", icon: "checkmark"){_ = flush()}
+                        Button("导出 Markdown", icon: "doc.plaintext"){exportNote(.plainText,suffix:"md")}
+                        Button("导出 TXT", icon: "doc.text"){exportNote(.plainText,suffix:"txt")}
+                        Button("导出 PDF", icon: "doc.richtext"){exportNote(.pdf,suffix:"pdf")}
                     }label:{Image(systemName:"ellipsis.circle")}
                 }
             }

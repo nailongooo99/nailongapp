@@ -36,9 +36,9 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>需要读取并更新 nailong 创建的日历事件，避免重复同步。</string>
+	<string>需要完整访问日历，用于在「日程」页查看、新增、编辑和删除个人日程，并更新 nailong 同步的课程事件。</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>允许 nailong 将课程和个人日程同步到独立的系统日历。</string>
+	<string>允许 nailong 读取和管理 Apple 日历中的个人日程，并将课程同步到独立日历。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用面容 ID 解锁 nailong 的个人课程和笔记。</string>
 	<key>NSSupportsLiveActivities</key>

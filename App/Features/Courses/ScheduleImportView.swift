@@ -53,14 +53,14 @@ struct ScheduleImportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("关闭") { dismiss() }
+                Button("关闭", icon: "xmark") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
                 if preview != nil {
-                    Button("确认导入") { confirmImport() }
+                    Button("确认导入", icon: "checkmark.circle") { confirmImport() }
                         .disabled(needsReplacement && !replace)
                 } else if editorFocused {
-                    Button("完成") { editorFocused = false }
+                    Button("完成", icon: "checkmark") { editorFocused = false }
                 }
             }
         }
@@ -72,7 +72,7 @@ struct ScheduleImportView: View {
         }
         .confirmationDialog("确认替换现有学期？", isPresented: $confirmReplacement, titleVisibility: .visible) {
             Button("替换并导入", role: .destructive) { runImport() }
-            Button("取消", role: .cancel) {}
+            Button("取消", icon: "xmark", role: .cancel) {}
         } message: {
             Text("旧课程及调课记录将被替换。关联笔记会保留正文，但解除旧课程关联。其他学期与个人日程不受影响。")
         }
@@ -110,7 +110,7 @@ struct ScheduleImportView: View {
                     information = "已粘贴。点击下方“验证并预览”继续。"
                 }
                 Spacer()
-                Button("清空") {
+                Button("清空", icon: "eraser") {
                     jsonText = ""
                     errorMessage = nil
                     information = nil
@@ -196,7 +196,7 @@ struct ScheduleImportView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            Button("返回重新选择或编辑") {
+            Button("返回重新选择或编辑", icon: "arrow.uturn.backward") {
                 self.preview = nil
                 replace = false
                 errorMessage = nil

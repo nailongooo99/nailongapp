@@ -79,6 +79,12 @@ struct Semester: Codable, Hashable, Identifiable {
         let d = SchoolClock.day(date)
         return startDate <= d && d <= endDate
     }
+    /// Date a timetable view should show for this semester: today when it is inside the
+    /// semester, otherwise the first day, so imported courses are visible immediately.
+    func focusDate(today: Date = Date()) -> Date {
+        guard let first = SchoolClock.parse(startDate) else { return today }
+        return contains(today) ? today : first
+    }
     static func draft() -> Semester {
         let now = SchoolClock.monday(Date())
         return Semester(name: "新学期", startDate: SchoolClock.day(now), endDate: SchoolClock.day(SchoolClock.add(139, now)))
@@ -228,6 +234,13 @@ enum ScheduleEngine {
         return Occurrence(id: "\(c.id.uuidString)-\(original)", courseID: c.id, title: c.name, teacher: c.teacher,
                           location: room, start: start, end: end, color: c.color, originalDate: original,
                           firstPeriod: p, lastPeriod: q, notes: c.notes)
+    }
+    /// First course meeting of a semester at or after `date` (used by "jump to the next class").
+    static func nextCourseDate(_ data: NLData, semester: Semester, onOrAfter date: Date) -> Date? {
+        guard let end = SchoolClock.parse(semester.endDate) else { return nil }
+        let from = SchoolClock.calendar.startOfDay(for: date)
+        let all = occurrences(data, from: from, to: SchoolClock.add(1, end), includePersonal: false, semesterID: semester.id)
+        return all.first?.start
     }
     static func day(_ data: NLData, _ date: Date) -> [Occurrence] {
         let start = SchoolClock.calendar.startOfDay(for: date)

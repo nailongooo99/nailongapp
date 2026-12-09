@@ -2,13 +2,13 @@
 
 **让学习与生活，井然有序。**
 
-个人原生 iOS 课表、日程与笔记管理应用。四个主页面：主页、课程、笔记、设置。采用 SwiftUI、Core Data、EventKit、UserNotifications、ActivityKit、WidgetKit、App Intents；无第三方运行时 SDK、登录、广告、服务器或网络请求。首次启动为空白数据，不会将模板示例课程自动写入用户数据。
+个人原生 iOS 课表、日程与笔记管理应用。五个主页面：主页、课程、日程、笔记、设置。采用 SwiftUI、Core Data、EventKit、UserNotifications、ActivityKit、WidgetKit、App Intents；无第三方运行时 SDK、登录、广告、服务器或网络请求。首次启动为空白数据，不会将模板示例课程自动写入用户数据。
 
 ## 技术基线
 
 | 项目 | 配置 |
 | --- | --- |
-| 版本 | 1.0.0 (build 2) |
+| 版本 | 1.0.0 (build 3) |
 | Xcode / iPhoneOS SDK | 27.2 / 27.2 |
 | Deployment Target | iOS 16.0 |
 | Swift | 使用 Xcode 27.2 编译器，Swift 5 语言兼容模式 |
@@ -60,6 +60,14 @@ Full 版仅在签名工具保留并正确签名 `.appex`、且实际 App Group e
 
 JSON 导入在课程页左上角菜单；同一导入页支持原生文件选择和直接粘贴纯 JSON / 单个 Markdown JSON 代码块，校验与预览均在页面内完成。内置可下载的 `course-template.json`，提供验证预览、默认新建学期、可选确认替换同名同日期学期。替换会解除旧课程与笔记的关联，不删除笔记。完整备份请在替换前导出。`docs/course-schema.json` 与 `docs/AI-CONVERSION-PROMPT.md` 可用于 AI 将截图/表格转为 JSON。
 
+### 日程（Apple 日历）
+位于「课程」与「笔记」之间。通过 EventKit 读取并管理 iPhone 系统日历中的个人日程：月历 / 列表两种视图、按日查看、新建、编辑、删除；支持全天、多日、地点、网址、备注、提醒、重复（每天 / 每周 / 每两周 / 每月 / 每年）、切换所属日历；重复日程可选择“仅此日程”或“此日程及以后”。可在左上角筛选要显示的日历，并可一键在系统「日历」App 中打开。系统日历的改动（包括在其他设备或 App 中的改动）会实时刷新。
+
+- 需要「完全访问」日历权限（iOS 17+ 为 Full Access，iOS 16 为传统授权）；未授权、被拒绝、仅添加、受限制分别显示对应的引导。
+- 订阅日历、他人共享的只读日历，以及 nailong 自己单向同步出去的课程事件，在日程页是只读的，并说明原因，避免改动被下一次同步覆盖。
+- 主页会在已授权时显示「今日日程（Apple 日历）」，不会在未授权时主动弹出权限请求。
+- 「课程」页中的作业 / 考试 / 待办仍保存在 nailong 内，称为「学习事项」；系统日程与学习事项互不混淆。
+
 ### 笔记
 自动保存 Markdown 源码，预览标题、粗体、斜体、列表、可勾选任务；插入格式片段、文件夹、标签、搜索、置顶、收藏、课程关联、最近删除及恢复。附件通过文件导入，支持 Quick Look（由系统支持的类型决定）、导出；单个附件最大 15 MB。可导出 Markdown、TXT 和 PDF（PDF 为文本版，不嵌入附件）。它是轻量 Markdown 编辑器，不是 Apple Notes 同等级的完整 WYSIWYG 富文本排版器。附件随完整备份导出。
 
@@ -102,7 +110,7 @@ project.yml                      Full 工程定义
 project-lite.yml                 Lite 工程定义
 App/App/                         App、路由、通知回调和应用锁
 App/Core/                        Core Data、Store、UI 与导出组件
-App/Features/                    Home / Courses / Notes / Settings
+App/Features/                    Home / Courses / Calendar / Notes / Settings
 App/Services/                    系统通知、EventKit、ActivityKit、导出、快捷指令
 Shared/                          Codable 数据模型、课程引擎、Widget 数据及 Intent
 Widgets/                         Widget Extension 与 Live Activities

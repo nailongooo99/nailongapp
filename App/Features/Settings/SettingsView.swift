@@ -68,12 +68,12 @@ struct SemesterManager:View {
                     }
                 }
             }
-            Section{Button("新建学期"){editing = .draft()}}
+            Section{Button("新建学期", icon: "plus"){editing = .draft()}}
         }.navigationTitle("学期管理")
             .sheet(item:$editing){s in NavigationStack{SemesterEditor(term:s)}}
             .confirmationDialog("删除学期？",isPresented:Binding(get:{deleting != nil},set:{if !$0{deleting=nil}}),titleVisibility:.visible){
                 Button("删除学期",role:.destructive){if let s=deleting{store.deleteTerm(s.id)};deleting=nil}
-                Button("取消",role:.cancel){deleting=nil}
+                Button("取消", icon: "xmark", role:.cancel){deleting=nil}
             }message:{Text("将删除该学期的课程和调课记录，笔记正文仍保留。")}
     }
 }
@@ -87,7 +87,7 @@ struct ActivePeriodSettings:View {
             }else{EmptyState(icon:"clock",title:"尚未设置学期",subtitle:"先在学期管理中创建或选择学期。")}
         }.navigationTitle("课表设置")
             .toolbar{ToolbarItem(placement:.confirmationAction){
-                Button("保存"){if let term,store.saveTerm(term){store.message="课表时间已保存"}}.disabled(term==nil)
+                Button("保存", icon: "checkmark"){if let term,store.saveTerm(term){store.message="课表时间已保存"}}.disabled(term==nil)
             }}
             .onAppear{term=store.data.activeSemester}.storeAlert()
     }
@@ -100,11 +100,11 @@ struct ReminderSettings:View {
                 Toggle("启用课程及日程提醒",isOn:Binding(get:{store.data.settings.reminders},set:{store.requestNotifications($0)}))
                 Stepper("提前 \(store.data.settings.reminderMinutes) 分钟",value:Binding(get:{store.data.settings.reminderMinutes},set:{v in store.updateSettings{$0.reminderMinutes=v}}),in:0...120,step:5)
                 LabeledContent("状态",value:store.reminderStatus)
-                Button("重新安排提醒"){store.refresh()}
+                Button("重新安排提醒", icon: "arrow.clockwise"){store.refresh()}
             }
             Section{
                 Text("使用 iOS 本地通知。提前注册后，无需软件挂后台；每次打开软件或修改课表会滚动安排最近 60 条。未安排的远期事项需要之后打开软件续排。专注模式及通知权限可能影响展示。").font(.footnote).foregroundStyle(.secondary)
-                Button("打开系统通知设置"){openAppSettings()}
+                Button("打开系统通知设置", icon: "bell.badge"){openAppSettings()}
             }
         }.navigationTitle("课程提醒")
     }
@@ -117,8 +117,8 @@ struct CalendarSettings:View{
             Section("单向同步"){
                 Toggle("同步到 Apple 日历",isOn:Binding(get:{store.data.settings.calendarSync},set:{enabled in if enabled{store.setCalendar(true)}else{disable=true}}))
                 LabeledContent("状态",value:store.calendarStatus)
-                Button("立即同步"){if store.data.settings.calendarSync{store.syncCalendar()}else{store.setCalendar(true)}}
-                Button("打开系统设置"){openAppSettings()}
+                Button("立即同步", icon: "arrow.triangle.2.circlepath"){if store.data.settings.calendarSync{store.syncCalendar()}else{store.setCalendar(true)}}
+                Button("打开系统设置", icon: "gearshape"){openAppSettings()}
             }
             Section("同步规则"){
                 Text("nailong 是唯一主数据源。将当前学期和个人事项同步到独立的 nailong 课程与日程日历，使用系统默认可写日历账户；不可用时尝试本地或 CalDAV 账户。")
@@ -129,7 +129,7 @@ struct CalendarSettings:View{
             .confirmationDialog("关闭日历同步",isPresented:$disable,titleVisibility:.visible){
                 Button("关闭并保留已同步事件"){store.setCalendar(false)}
                 Button("关闭并删除 nailong 事件",role:.destructive){store.setCalendar(false,remove:true)}
-                Button("取消",role:.cancel){}
+                Button("取消", icon: "xmark", role:.cancel){}
             }.storeAlert()
     }
 }
@@ -147,13 +147,13 @@ struct LiveSettings:View{
                         .disabled(!store.data.settings.liveActivities)
                     Stepper("提前 \(store.data.settings.liveLead) 分钟",value:Binding(get:{store.data.settings.liveLead},set:{v in store.updateSettings{$0.liveLead=v}}),in:1...60)
                     LabeledContent("状态",value:store.liveStatus)
-                    Button("结束全部实时活动"){store.endLive()}
+                    Button("结束全部实时活动", icon: "stop.circle"){store.endLive()}
                 }
                 Section{
                     if #available(iOS 26.0,*){Text("当前系统支持预定下一节课程的实时活动。打开软件时安排，系统到时启动，即使 App 已进入后台。")}
                     else{Text("当前系统支持手动启动实时活动；自动模式仅在打开软件、且进入提醒时间窗时启动。请配合本地通知。")}
                     Text("倒计时由系统绘制，不需要每秒运行 App。实时活动限时 8 小时；服务器不能在免费签名下通过 APNs 更新它。课程结束后界面显示已结束，应用下次打开时清理。灵动岛需要支持该功能的机型。")
-                    Button("打开系统设置"){openAppSettings()}
+                    Button("打开系统设置", icon: "gearshape"){openAppSettings()}
                 }.font(.footnote).foregroundStyle(.secondary)
             }else{EmptyState(icon:"timer",title:"需要 iOS 16.1+",subtitle:"iOS 16.0 可继续使用本地提醒。")}
             #endif
@@ -167,7 +167,7 @@ struct WidgetSettings:View{
             Section("数据展示"){
                 Toggle("隐私模式（隐藏课程名与地点）",isOn:Binding(get:{store.data.settings.widgetPrivate},set:{v in store.updateSettings{$0.widgetPrivate=v}}))
                 Text(store.widgetStatus).font(.footnote).foregroundStyle(.secondary)
-                Button("刷新小组件数据"){store.publishWidget()}
+                Button("刷新小组件数据", icon: "arrow.clockwise"){store.publishWidget()}
             }
             Section("如何添加"){
                 Text("长按主屏幕 → 编辑 / 添加小组件 → 搜索 nailong → 选择尺寸。锁屏小组件请在锁屏自定义页面添加。")
@@ -189,7 +189,7 @@ struct AppearanceSettings:View{
             }
             Section("主题颜色"){
                 HexPicker(hex:$draftHex)
-                Button("应用主题色"){store.updateSettings{$0.accent=draftHex}}.disabled(!NLValidate.color(draftHex))
+                Button("应用主题色", icon: "paintbrush"){store.updateSettings{$0.accent=draftHex}}.disabled(!NLValidate.color(draftHex))
                 Text("新系统自动使用原生系统导航材质；旧系统沿用原生 SwiftUI 外观。").font(.footnote).foregroundStyle(.secondary)
             }
         }.navigationTitle("外观设置").onAppear{draftHex=store.data.settings.accent}.storeAlert()
@@ -231,8 +231,8 @@ struct BackupSettings:View{
     var body:some View{
         List{
             Section("课表 JSON"){
-                Button("下载课表导入模板"){template()}
-                Button("导出当前学期 JSON"){
+                Button("下载课表导入模板", icon: "doc.badge.arrow.down"){template()}
+                Button("导出当前学期 JSON", icon: "square.and.arrow.up"){
                     do{
                         guard let s=store.data.activeSemester else{throw NLFailure("请先设置学期")}
                         exporting=ExportItem(name:"nailong-\(FileAccess.safeName(s.name)).json",type:.json,data:try NLJSON.encode(ScheduleFile.make(store.data,s)))
@@ -295,8 +295,8 @@ struct RestoreSheet:View{
                 }
             }.navigationTitle("恢复预览")
                 .toolbar{
-                    ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}
-                    ToolbarItem(placement:.confirmationAction){Button("恢复"){confirm=true}}
+                    ToolbarItem(placement:.cancellationAction){Button("取消", icon: "xmark"){dismiss()}}
+                    ToolbarItem(placement:.confirmationAction){Button("恢复", icon: "arrow.uturn.backward"){confirm=true}}
                 }
                 .confirmationDialog("确认恢复？",isPresented:$confirm,titleVisibility:.visible){
                     Button("确认恢复",role:merge ? nil : .destructive){
@@ -321,8 +321,8 @@ struct StorageSettings:View{
             }
             Section{Button("清空最近删除",role:.destructive){purge=true}}
         }.navigationTitle("存储空间").confirmationDialog("永久删除回收站内容？",isPresented:$purge,titleVisibility:.visible){
-            Button("永久删除",role:.destructive){store.perform{$0.notes.removeAll{$0.deleted != nil}}}
-            Button("取消",role:.cancel){}
+            Button("永久删除", icon: "trash", role:.destructive){store.perform{$0.notes.removeAll{$0.deleted != nil}}}
+            Button("取消", icon: "xmark", role:.cancel){}
         }
     }
 }

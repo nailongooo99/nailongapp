@@ -19,7 +19,22 @@ struct InfoCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) { content }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 2)
+    }
+}
+/// Title + SF Symbol label. Used so every button, including toolbar buttons, has an icon.
+struct IconLabel: View {
+    let title: String
+    let icon: String
+    var body: some View {
+        Label(title, systemImage: icon).labelStyle(.titleAndIcon)
+    }
+}
+extension Button where Label == IconLabel {
+    /// `Button(_:systemImage:action:)` needs iOS 17; this works from iOS 16.
+    init(_ title: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
+        self.init(role: role, action: action) { IconLabel(title: title, icon: icon) }
     }
 }
 struct StoreAlert: ViewModifier {
@@ -69,7 +84,7 @@ struct ExportSheet: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }.navigationTitle("导出")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭", icon: "xmark") { dismiss() } } }
                 .fileExporter(isPresented: $showFiles, document: FilePayload(data: item.data), contentType: item.type,
                               defaultFilename: item.name) { result in
                     if case .failure(let e) = result { error = e.localizedDescription }

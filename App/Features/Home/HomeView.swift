@@ -4,6 +4,8 @@ struct HomeView: View {
     @EnvironmentObject private var store: AppStore
     @State private var edit: HomeEdit?
     @State private var selected: Occurrence?
+    @State private var systemSelected: SystemEvent?
+    @ObservedObject private var systemCalendar = SystemCalendarModel.shared
     enum HomeEdit: String, Identifiable {
         case semester, course, event, note
         var id: String { rawValue }
@@ -54,7 +56,7 @@ struct HomeView: View {
                             EmptyState(icon: "sun.max", title: store.data.activeSemester == nil ? "开始你的第一个学期" : courses.isEmpty ? "今天没有课程" : "今日课程已结束",
                                        subtitle: store.data.activeSemester == nil ? "创建学期，或从 JSON 导入课表。" : "给自己留一点时间，整理笔记或休息吧。")
                             if store.data.activeSemester == nil {
-                                Button("创建学期") { edit = .semester }.buttonStyle(.borderedProminent)
+                                Button("创建学期", icon: "plus") { edit = .semester }.buttonStyle(.borderedProminent)
                             }
                         }
                     }
@@ -74,11 +76,12 @@ struct HomeView: View {
                     let personal = items.filter { $0.eventID != nil }
                     InfoCard {
                         HStack {
-                            Text("今日事项").font(.headline)
+                            Label("今日学习事项", systemImage: "checklist").font(.headline)
                             Spacer()
                             Button { edit = .event } label: { Image(systemName: "plus.circle") }
+                                .accessibilityLabel("添加学习事项")
                         }
-                        if personal.isEmpty { Text("暂无个人日程").foregroundStyle(.secondary).font(.subheadline) }
+                        if personal.isEmpty { Text("暂无作业、考试或待办").foregroundStyle(.secondary).font(.subheadline) }
                         ForEach(personal) { item in
                             HStack {
                                 Button {
@@ -88,9 +91,11 @@ struct HomeView: View {
                             }
                         }
                     }
-                    HStack {
-                        quick("添加课程", "calendar.badge.plus") { edit = store.data.activeSemester == nil ? .semester : .course }
-                        quick("添加日程", "clock.badge.plus") { edit = .event }
+                    if systemCalendar.access == .granted { systemCard(now) }
+                    HStack(spacing: 10) {
+                        quick("添加课程", "graduationcap") { edit = store.data.activeSemester == nil ? .semester : .course }
+                        quick("学习事项", "checklist") { edit = .event }
+                        quick("新建日程", "calendar.badge.plus") { NotificationCenter.default.post(name: .nailongNewScheduleEvent, object: nil) }
                         quick("记录笔记", "square.and.pencil") { edit = .note }
                     }
                 }.padding(16)
@@ -101,8 +106,9 @@ struct HomeView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    Button { edit = store.data.activeSemester == nil ? .semester : .course } label: { Label("添加课程", systemImage: "calendar.badge.plus") }
-                    Button { edit = .event } label: { Label("添加日程", systemImage: "clock") }
+                    Button { edit = store.data.activeSemester == nil ? .semester : .course } label: { Label("添加课程", systemImage: "graduationcap") }
+                    Button { edit = .event } label: { Label("添加学习事项", systemImage: "checklist") }
+                    Button { NotificationCenter.default.post(name: .nailongNewScheduleEvent, object: nil) } label: { Label("新建日历日程", systemImage: "calendar.badge.plus") }
                     Button { edit = .note } label: { Label("新建笔记", systemImage: "square.and.pencil") }
                 } label: { Image(systemName: "plus.circle").font(.title3) }
             }
@@ -119,14 +125,32 @@ struct HomeView: View {
             }
         }
         .sheet(item: $selected) { item in NavigationStack { OccurrenceDetail(item:item) } }
+        .sheet(item: $systemSelected) { item in NavigationStack { SystemEventDetail(event: item) } }
+        .onAppear { systemCalendar.refreshAccess() }
+    }
+    @ViewBuilder
+    func systemCard(_ now: Date) -> some View {
+        let list = systemCalendar.events(on: now, excludingManaged: true)
+        InfoCard {
+            HStack {
+                Label("今日日程（Apple 日历）", systemImage: "calendar").font(.headline)
+                Spacer()
+                Button { NotificationCenter.default.post(name: .nailongNewScheduleEvent, object: nil) } label: { Image(systemName: "plus.circle") }
+                    .accessibilityLabel("新建日程")
+            }
+            if list.isEmpty { Text("系统日历今天没有日程").foregroundStyle(.secondary).font(.subheadline) }
+            ForEach(list) { event in
+                Button { systemSelected = event } label: { SystemEventRow(event: event, day: now) }.buttonStyle(.plain)
+            }
+        }
     }
     func quick(_ text: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: icon).font(.title2)
                 Text(text).font(.caption)
-            }.frame(maxWidth:.infinity).padding(.vertical,16)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius:16))
+            }.frame(maxWidth:.infinity).padding(.vertical,14)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius:16, style: .continuous))
         }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
     }
 }
