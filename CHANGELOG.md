@@ -1,14 +1,14 @@
-# 更新记录
+# Changelog
 
-## 1.0.0 (build 4)
+## 1.0.0 (build 5) — refactored source candidate
 
-- 原生 SDK 27.2 构建、最低 iOS 16.0；保持 Full / Lite 两种构建。
-- 周课表增加自适应五/七日、节次高度、时间线、稳定配色、换周手势、长按操作和主题；横屏布局适配。
-- 独立 ExtraLesson 数据模型，与 CourseChange 调课分离，支持额外单次课程和 JSON 导入导出。
-- 笔记编辑器增加光标/选区格式操作、实时 Markdown 预览、表格、代码、引用、常用数学公式、内嵌图片/附件、双向链接、版本历史与失败草稿恢复。
-- 课间、专注、考试、自习计时；扩展实时活动、小组件隐私及六个直接执行的快捷指令。
-- 系统分享扩展和待处理收件箱；恢复备份需用户确认。
-- Face ID / Touch ID / 独立密码组合应用锁、Keychain 密码验证、日历筛选全选/全不选、关于页开发者 @nailong。
-- 旧数据保持可读，领域逻辑测试增至 105 项断言。
+- Split Core Data snapshot storage into per-entity records; read-only legacy migration; file-backed attachments.
+- Course subjects and lesson rules, course workspace, independent tasks and exams, focus history.
+- Local calendar, school timezone, Today and customizable tab navigation.
+- Note folders, outline, search/replace, undo/redo, revision comparison, draft recovery, OCR, PDF highlights, drawing, recording and web links.
+- Spotlight, App Intents, control widgets, StandBy-compatible widgets, multi-item sharing.
+- Folder backups and manual import/merge; optional manual Apple Reminders export.
+- Full/Lite unsigned IPA and optional Ad Hoc signed IPA workflows.
+- 122 portable domain assertions passed. Apple SDK build and device acceptance are pending.
 
-本版本尚未在 Apple SDK/macOS 环境完成编译及真机验收，需通过 GitHub Actions 和真机清单验证。
+See README.md for limitations and docs/BUILD-VALIDATION.md for actual validation status.

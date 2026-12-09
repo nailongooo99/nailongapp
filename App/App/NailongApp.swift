@@ -1,6 +1,7 @@
 import SwiftUI
 import UserNotifications
 import UIKit
+import CoreSpotlight
 
 final class NailongDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -39,7 +40,6 @@ struct NailongApp: App {
         }
     }
 }
-enum RootTab: Hashable { case home, courses, calendar, notes, settings }
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var phase
@@ -50,6 +50,11 @@ struct RootView: View {
     @State private var unlockPassword = ""
     @State private var requestedItem: Occurrence?
     @State private var incoming: IncomingFile?
+    @State private var routedNote: Note?
+    @State private var routedTask: StudyTask?
+    @State private var routedSubject: UUID?
+    @State private var showRoutedSubject=false
+    @State private var routedDestination: RootTab?
     var body: some View {
         ZStack {
             if let error = store.storageError {
@@ -62,11 +67,10 @@ struct RootView: View {
                 }.padding(30)
             } else if !(store.data.settings.appLock && locked) {
                 TabView(selection: $tab) {
-                    NavigationStack { HomeView() }.tabItem { Label("主页", systemImage: "house") }.tag(RootTab.home)
-                    NavigationStack { CoursesView() }.tabItem { Label("课程", systemImage: "graduationcap") }.tag(RootTab.courses)
-                    NavigationStack { CalendarTabView() }.tabItem { Label("日程", systemImage: "calendar") }.tag(RootTab.calendar)
-                    NavigationStack { NotesView() }.tabItem { Label("笔记", systemImage: "note.text") }.tag(RootTab.notes)
-                    NavigationStack { SettingsView() }.tabItem { Label("设置", systemImage: "gearshape") }.tag(RootTab.settings)
+                    ForEach(RootTab.visible(store.data.settings)){item in
+                        NavigationStack { tabContent(item) }
+                            .tabItem{Label(item.title,systemImage:item.icon)}.tag(item)
+                    }
                 }
                 .disabled(store.data.settings.appLock && locked)
                 .accessibilityHidden(store.data.settings.appLock && locked)
@@ -100,14 +104,22 @@ struct RootView: View {
                 }.padding()
             }
         }
+        .sheet(item:$routedNote){n in NavigationStack{NoteEditor(note:n)}}
+        .sheet(item:$routedTask){t in NavigationStack{StudyTaskEditor(task:t)}}
+        .sheet(isPresented:$showRoutedSubject){if let id=routedSubject{NavigationStack{CourseWorkspace(subjectID:id)}}}
+        .sheet(item:$routedDestination){destination in NavigationStack{tabContent(destination)}}
+        .onChange(of:store.data.settings.customTabs){_ in
+            if !RootTab.visible(store.data.settings).contains(tab){tab = .home}
+        }
         .onAppear { if !store.data.settings.appLock { locked = false;store.isAppUnlocked=true }; applyShortcut(); store.refresh();checkIncoming() }
         .onChange(of: phase) { newPhase in
             if newPhase == .background, store.data.settings.appLock, !authenticating {
-                locked=true;requestedItem=nil;incoming=nil;unlockPassword="";store.isAppUnlocked=false
+                locked=true;requestedItem=nil;incoming=nil;routedNote=nil;routedTask=nil;showRoutedSubject=false;routedDestination=nil;unlockPassword="";store.isAppUnlocked=false
             }
-            if newPhase == .active { applyShortcut(); store.refresh();checkIncoming() }
+            if newPhase == .active { applyShortcut(); store.finishExpiredTimer(); store.refresh();checkIncoming() }
         }
         .onChange(of: store.data.settings.appLock) { _ in locked = false;store.isAppUnlocked=true }
+        .onReceive(Timer.publish(every:15,on:.main,in:.common).autoconnect()){_ in store.finishExpiredTimer()}
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in store.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in store.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .nailongOpenOccurrence)) { event in
@@ -115,8 +127,8 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .nailongShortcut)) { _ in applyShortcut() }
         .onReceive(NotificationCenter.default.publisher(for: .nailongNewScheduleEvent)) { _ in
-            tab = .calendar
             SystemCalendarModel.shared.wantsNewEvent = true
+            select(.calendar)
         }
         .sheet(item:$incoming){file in
             NavigationStack{IncomingFileReview(file:file)}
@@ -130,13 +142,51 @@ struct RootView: View {
                 return
             }
             guard url.scheme == "nailong" else { return }
-            if url.host == "notes" { tab = .notes }
-            else if url.host == "courses" { tab = .courses }
-            else if url.host == "schedule" { tab = .calendar }
+            guard !store.data.settings.appLock || !locked else{return}
+            if url.host == "notes" { select(.notes) }
+            else if url.host == "courses" { select(.courses) }
+            else if url.host == "schedule" { select(.calendar) }
+            else if url.host == "tasks" { select(.tasks) }
+            else if url.host == "focus" { select(.focus) }
+            else if url.host == "new-note" {routedNote=Note()}
             else if url.host == "calendar" || url.host == "occurrence" { open(url.lastPathComponent) }
-            else { tab = .home }
+            else { select(.home) }
+        }
+        .onContinueUserActivity(CSSearchableItemActionType){activity in
+            guard !store.data.settings.appLock || !locked,
+                  let id=activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else{return}
+            openSearchResult(id)
         }
         .storeAlert()
+    }
+    @ViewBuilder func tabContent(_ item:RootTab)->some View{
+        switch item{
+        case .home:HomeView()
+        case .courses:CoursesView()
+        case .calendar:ScheduleHubView()
+        case .notes:NotesView()
+        case .tasks:TasksView()
+        case .focus:FocusCenterView()
+        case .settings:SettingsView()
+        case .more:MoreView()
+        }
+    }
+    func select(_ destination:RootTab){
+        if RootTab.visible(store.data.settings).contains(destination){tab=destination}
+        else{tab = .more;routedDestination=destination}
+    }
+    func openSearchResult(_ value:String){
+        let pieces=value.split(separator:"/")
+        guard pieces.count>=2,let id=UUID(uuidString:String(pieces[1]))else{return}
+        switch pieces[0]{
+        case "note","attachment":
+            routedNote=store.data.notes.first{$0.id==id && $0.deleted==nil}
+        case "task","taskattachment":
+            routedTask=store.data.tasks.first{$0.id==id}
+        case "subject":
+            if store.data.subjects.contains(where:{$0.id==id}){routedSubject=id;showRoutedSubject=true}
+        default:break
+        }
     }
     func checkIncoming() {
         guard store.storageError==nil,phase == .active,
@@ -145,7 +195,7 @@ struct RootView: View {
         incoming=IncomingFiles.list().first
     }
     func open(_ id: String) {
-        tab = .courses
+        select(.courses)
         guard !store.data.settings.appLock || !locked else { return }
         let now = Date()
         let d = store.data
@@ -157,7 +207,8 @@ struct RootView: View {
         guard !store.data.settings.appLock || !locked else {return}
         guard let route = UserDefaults.standard.string(forKey: "nailong.shortcut.route") else { return }
         UserDefaults.standard.removeObject(forKey: "nailong.shortcut.route")
-        tab = route == "notes" ? .notes : route == "courses" ? .courses : route == "calendar" ? .calendar : .home
+        if route=="new-note"{routedNote=Note()}
+        else{select(RootTab(rawValue:route) ?? .home)}
     }
     func unlock(_ method:LockMethod) {
         guard !authenticating, store.data.settings.methods.contains(method) else{return}

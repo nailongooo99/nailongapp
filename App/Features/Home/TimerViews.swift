@@ -43,8 +43,9 @@ struct TimerEditor:View {
     @State private var minutes=25
     @State private var title=""
     @State private var examID:UUID?
+    @State private var subjectID: UUID?
     private var exams:[PersonalEvent] {
-        store.data.events.filter{$0.kind=="考试" && !$0.allDay && !$0.done && $0.end>Date()}.sorted{$0.start<$1.start}
+        store.data.scheduleEvents.filter{$0.kind=="考试" && !$0.allDay && !$0.done && $0.end>Date()}.sorted{$0.start<$1.start}
     }
     var body:some View {
         Form {
@@ -56,6 +57,10 @@ struct TimerEditor:View {
                     Text("自定义计时").tag(Optional<UUID>.none)
                     ForEach(exams){e in Text(e.title).tag(Optional(e.id))}
                 }
+            }
+            Picker("关联课程",selection:$subjectID) {
+                Text("不关联").tag(Optional<UUID>.none)
+                ForEach(store.data.subjects){Text($0.name).tag(Optional($0.id))}
             }
             if examID == nil {
                 TextField("自定义名称（可选）",text:$title)
@@ -73,8 +78,8 @@ struct TimerEditor:View {
                     Button("开始",icon:"play.fill"){
                         do{
                             if let id=examID,let e=exams.first(where:{$0.id==id}) {
-                                try store.startTimer(.exam,title:e.title,minutes:minutes,until:e.end)
-                            } else {try store.startTimer(mode,title:title.isEmpty ? nil : title,minutes:minutes)}
+                                try store.startTimer(.exam,title:e.title,minutes:minutes,until:e.end,subjectID:subjectID)
+                            } else {try store.startTimer(mode,title:title.isEmpty ? nil : title,minutes:minutes,subjectID:subjectID)}
                             dismiss()
                         }catch{store.report(error)}
                     }

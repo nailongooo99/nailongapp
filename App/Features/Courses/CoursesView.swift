@@ -26,12 +26,14 @@ struct CoursesView: View {
                 importSuccessBanner(notice)
             }
             Picker("视图", selection: $mode) {
-                ForEach(["周课表", "月历", "课程列表"], id: \.self) { Text($0).tag($0) }
+                ForEach(["周课表", "月历", "课程列表", "管理中心"], id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.segmented)
             .padding([.horizontal, .top])
             .padding(.bottom, 6)
-            if mode == "课程列表" {
+            if mode == "管理中心" {
+                CourseCentersView()
+            } else if mode == "课程列表" {
                 courseList
             } else {
                 dateControls
@@ -427,9 +429,13 @@ struct CoursesView: View {
                 EmptyState(icon: "calendar", title: "没有学期", subtitle: "先创建或导入课表。")
             }
             Section {
-                if store.data.events.isEmpty { Text("暂无学习事项").foregroundStyle(.secondary) }
-                ForEach(store.data.events.sorted { $0.start < $1.start }) { e in
-                    NavigationLink { EventEditor(event: e) } label: {
+                if store.data.scheduleEvents.isEmpty { Text("暂无学习事项").foregroundStyle(.secondary) }
+                ForEach(store.data.scheduleEvents.sorted { $0.start < $1.start }) { e in
+                    NavigationLink {
+                        if let task=store.data.tasks.first(where:{$0.id==e.id}){StudyTaskEditor(task:task)}
+                        else if let exam=store.data.exams.first(where:{$0.id==e.id}){ExamEditor(exam:exam)}
+                        else{EventEditor(event:e)}
+                    } label: {
                         VStack(alignment: .leading) {
                             Text(e.title).strikethrough(e.done)
                             Text(e.start.formatted()).font(.caption).foregroundStyle(.secondary)
@@ -448,7 +454,7 @@ struct CoursesView: View {
         .confirmationDialog("确认删除此记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", icon: "trash", role: .destructive) {
                 if let id = pendingDelete { store.deleteCourse(id) }
-                if let id = eventDelete { store.perform { $0.events.removeAll { $0.id == id } } }
+                if let id = eventDelete { store.perform { $0.removeScheduleItem(id) } }
                 pendingDelete = nil; eventDelete = nil
             }
             Button("取消", icon: "xmark", role: .cancel) { pendingDelete = nil; eventDelete = nil }

@@ -18,6 +18,7 @@ struct SettingsView:View {
                 NavigationLink{ActivePeriodSettings()}label:{Label("课表设置",systemImage:"clock")}
                 NavigationLink{ChangesList()}label:{Label("调课、停课与加课",systemImage:"calendar.badge.clock")}
                 NavigationLink{TimetableSettings()}label:{Label("课表主题与密度",systemImage:"paintbrush")}
+                NavigationLink{SchoolTimeZoneView()}label:{Label("学校固定时区",systemImage:"globe")}
             }
             Section("系统集成"){
                 NavigationLink{CalendarSettings()}label:{Label("Apple 日历同步",systemImage:"calendar.badge.checkmark")}
@@ -27,15 +28,20 @@ struct SettingsView:View {
             }
             Section("个性化与隐私"){
                 NavigationLink{AppearanceSettings()}label:{Label("外观与主题",systemImage:"paintpalette")}
+                NavigationLink{TabSettingsView()}label:{Label("底部导航",systemImage:"rectangle.bottomthird.inset.filled")}
                 NavigationLink{PrivacySettings()}label:{Label("隐私与安全",systemImage:"lock.shield")}
+                Toggle("Spotlight 系统搜索",isOn:Binding(get:{store.data.settings.spotlightEnabled ?? true},set:{value in store.updateSettings{$0.spotlightEnabled=value}}))
             }
             Section("数据管理"){
                 NavigationLink{BackupSettings()}label:{Label("导入、导出与备份恢复",systemImage:"externaldrive")}
+                NavigationLink{FolderBackupView()}label:{Label("文件夹 / iCloud Drive 备份",systemImage:"icloud")}
+                NavigationLink{AttachmentLibraryView()}label:{Label("全局附件管理",systemImage:"paperclip")}
                 NavigationLink{InboxList()}label:{Label("待处理分享文件",systemImage:"tray.and.arrow.down")}
                 NavigationLink{StorageSettings()}label:{Label("存储空间",systemImage:"internaldrive")}
             }
             Section("关于"){
                 NavigationLink{AboutView()}label:{Label("关于 nailong",systemImage:"info.circle")}
+                NavigationLink{HelpCenterView()}label:{Label("帮助文档与 Siri 指令",systemImage:"questionmark.circle")}
             }
         }.navigationTitle("设置")
     }
@@ -351,6 +357,9 @@ struct RestoreSheet:View{
                     LabeledContent("课程",value:"\(preview.file.data.courses.count)")
                     LabeledContent("额外加课",value:"\(preview.file.data.extras.count)")
                     LabeledContent("日程",value:"\(preview.file.data.events.count)")
+                    LabeledContent("任务",value:"\(preview.file.data.tasks.count)")
+                    LabeledContent("考试",value:"\(preview.file.data.exams.count)")
+                    LabeledContent("专注历史",value:"\(preview.file.data.focusHistory.count)")
                     LabeledContent("笔记",value:"\(preview.file.data.notes.count)")
                     LabeledContent("附件",value:"\(preview.file.data.notes.reduce(0){$0+$1.attachments.count})")
                 }
@@ -380,7 +389,7 @@ struct StorageSettings:View{
                 LabeledContent("学期",value:"\(store.data.semesters.count)")
                 LabeledContent("课程",value:"\(store.data.courses.count)")
                 LabeledContent("笔记",value:"\(store.data.notes.count)")
-                let bytes=store.data.notes.flatMap(\.attachments).reduce(0){$0+$1.data.count}
+                let bytes=store.data.notes.flatMap(\.attachments).reduce(0){$0+$1.byteCount}
                 LabeledContent("附件大小",value:ByteCountFormatter.string(fromByteCount:Int64(bytes),countStyle:.file))
                 LabeledContent("最近删除",value:"\(store.data.notes.filter{$0.deleted != nil}.count)")
             }
@@ -410,6 +419,9 @@ struct AboutView:View{
                 #else
                 LabeledContent("版本类型",value:"Full")
                 #endif
+            }
+            Section("帮助"){
+                NavigationLink{HelpCenterView()}label:{Label("使用手册 / Siri 指令大全",systemImage:"book")}
             }
             Section("说明"){
                 Text("完全原生 SwiftUI · Core Data · 本地优先。")

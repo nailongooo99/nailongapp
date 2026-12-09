@@ -84,8 +84,8 @@ struct AddHomeworkIntent:AppIntent {
         let store=try ShortcutData.store()
         let title=name.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !title.isEmpty,due>Date() else{throw NLFailure("请输入作业名称和未来的截止时间")}
-        let item=PersonalEvent(title:title,start:due.addingTimeInterval(-1800),end:due,kind:"作业")
-        try store.commit{$0.events.append(item)}
+        let item=StudyTask(title:title,due:due)
+        try store.commit{$0.tasks.append(item)}
         return .result(dialog:"已添加作业 \(title)")
     }
 }
@@ -129,11 +129,20 @@ struct UpcomingExamsIntent:AppIntent {
         let d=try ShortcutData.store().data
         guard (1...90).contains(days) else{throw NLFailure("查询范围须为 1–90 天")}
         let now=Date(),end=SchoolClock.add(days,now)
-        let exams=d.events.filter{$0.kind=="考试" && !$0.done && $0.end>now && $0.start<end}.sorted{$0.start<$1.start}
+        let exams=d.scheduleEvents.filter{$0.kind=="考试" && !$0.done && $0.end>now && $0.start<end}.sorted{$0.start<$1.start}
         let value=exams.isEmpty ? "近期没有考试。" : exams.map {
             [SchoolClock.day($0.start),$0.allDay ? "全天" : NLFormat.time($0.start),$0.title,$0.location].filter{!$0.isEmpty}.joined(separator:" · ")
         }.joined(separator:"\n")
         return .result(value:value,dialog:IntentDialog(stringLiteral:value))
+    }
+}
+struct OpenTasksIntent: AppIntent {
+    static var title:LocalizedStringResource="打开任务"
+    static var openAppWhenRun=true
+    @MainActor func perform() async throws -> some IntentResult{
+        UserDefaults.standard.set("tasks",forKey:"nailong.shortcut.route")
+        NotificationCenter.default.post(name:.nailongShortcut,object:nil)
+        return .result()
     }
 }
 struct NailongShortcuts: AppShortcutsProvider {
@@ -146,6 +155,7 @@ struct NailongShortcuts: AppShortcutsProvider {
         AppShortcut(intent:AddHomeworkIntent(),phrases:["用 \(.applicationName) 添加作业"],shortTitle:"添加作业",systemImageName:"checklist")
         AppShortcut(intent:CreateNoteIntent(),phrases:["用 \(.applicationName) 创建笔记"],shortTitle:"创建笔记",systemImageName:"square.and.pencil")
         AppShortcut(intent:StartFocusIntent(),phrases:["用 \(.applicationName) 启动专注"],shortTitle:"启动专注",systemImageName:"timer")
+        AppShortcut(intent:OpenTasksIntent(),phrases:["打开 \(.applicationName) 任务"],shortTitle:"打开任务",systemImageName:"checklist")
         AppShortcut(intent:UpcomingExamsIntent(),phrases:["查询 \(.applicationName) 近期考试"],shortTitle:"近期考试",systemImageName:"doc.text")
     }
 }

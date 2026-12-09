@@ -13,7 +13,7 @@ settings:
     SDKROOT: iphoneos
     SWIFT_STRICT_CONCURRENCY: minimal
     MARKETING_VERSION: 1.0.0
-    CURRENT_PROJECT_VERSION: '4'
+    CURRENT_PROJECT_VERSION: '5'
     NAILONG_BUNDLE_ID: app.nailong.personal
     NAILONG_APP_GROUP: group.app.nailong.personal
     CODE_SIGN_STYLE: Automatic
@@ -36,6 +36,7 @@ targets:
       base:
         PRODUCT_NAME: nailong
         PRODUCT_BUNDLE_IDENTIFIER: $(NAILONG_BUNDLE_ID)
+        PROVISIONING_PROFILE_SPECIFIER: $(NAILONG_APP_PROFILE)
         INFOPLIST_FILE: Config/App-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -62,6 +63,7 @@ targets:
       base:
         PRODUCT_NAME: nailongWidgets
         PRODUCT_BUNDLE_IDENTIFIER: $(NAILONG_BUNDLE_ID).widgets
+        PROVISIONING_PROFILE_SPECIFIER: $(NAILONG_WIDGET_PROFILE)
         INFOPLIST_FILE: Config/Widget-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/Widget.entitlements
         APPLICATION_EXTENSION_API_ONLY: 'YES'
@@ -84,6 +86,7 @@ targets:
       base:
         PRODUCT_NAME: nailongShare
         PRODUCT_BUNDLE_IDENTIFIER: $(NAILONG_BUNDLE_ID).share
+        PROVISIONING_PROFILE_SPECIFIER: $(NAILONG_SHARE_PROFILE)
         INFOPLIST_FILE: Config/Share-Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/Share.entitlements
         APPLICATION_EXTENSION_API_ONLY: 'YES'

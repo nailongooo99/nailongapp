@@ -11,6 +11,8 @@ enum SchoolClock {
         var c = Calendar(identifier: .gregorian)
         c.firstWeekday = 2
         c.minimumDaysInFirstWeek = 4
+        if let identifier = UserDefaults.standard.string(forKey: "nailong.school.timezone"),
+           let zone = TimeZone(identifier: identifier) { c.timeZone = zone }
         return c
     }
     static func day(_ date: Date) -> String {
@@ -103,6 +105,7 @@ struct Course: Codable, Hashable, Identifiable {
     var color = "#6F83BC"
     var notes = ""
     var extraOnly: Bool? = nil
+    var subjectID: UUID? = nil // stable course master; id remains the lesson-rule ID
 }
 struct CourseChange: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -129,7 +132,8 @@ struct NoteRevision: Codable, Hashable, Identifiable {
     var title: String
     var body: String
     var tags: [String]
-    init(_ note: Note) { title = note.title; body = note.body; tags = note.tags }
+    var attachments: [Attachment]? = nil // absent in pre-1.0 revisions
+    init(_ note: Note) { title = note.title; body = note.body; tags = note.tags; attachments = note.attachments }
 }
 struct TimetableTheme: Codable, Hashable {
     var days = "auto" // auto, five (unless weekend has class), seven
@@ -170,6 +174,7 @@ struct TimerSession: Codable, Hashable, Identifiable {
     var title: String
     var start: Date
     var end: Date
+    var subjectID: UUID? = nil
     var occurrence: Occurrence {
         Occurrence(id:"timer-"+id.uuidString,title:title,location:"",start:start,end:end,color:"#348F80",kind:mode.rawValue)
     }
@@ -187,14 +192,10 @@ struct PersonalEvent: Codable, Hashable, Identifiable {
     var done = false
     var courseID: UUID? = nil // optional task-to-course relation
 }
-struct Attachment: Codable, Hashable, Identifiable {
-    var id = UUID()
-    var name: String
-    var data: Data
-}
 struct NoteFolder: Codable, Hashable, Identifiable {
     var id = UUID()
     var name: String
+    var parentID: UUID? = nil
 }
 struct Note: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -202,6 +203,7 @@ struct Note: Codable, Hashable, Identifiable {
     var body = ""
     var folderID: UUID? = nil
     var courseID: UUID? = nil
+    var subjectID: UUID? = nil
     var tags: [String] = []
     var pinned = false
     var favorite = false
@@ -257,6 +259,9 @@ struct Preferences: Codable, Hashable {
     var appLock = false
     var timetable: TimetableTheme? = nil
     var lockMethods: [LockMethod]? = nil
+    var schoolTimeZone: String? = nil
+    var customTabs: [String]? = nil
+    var spotlightEnabled: Bool? = nil
     var theme: TimetableTheme { get { timetable ?? TimetableTheme() } set { timetable = newValue } }
     var methods: [LockMethod] { get { lockMethods ?? (appLock ? [.device] : []) } set { lockMethods = newValue; appLock = !newValue.isEmpty } }
 }
@@ -272,6 +277,10 @@ struct NLData: Codable, Hashable {
     var folders: [NoteFolder] = []
     var notes: [Note] = []
     var settings = Preferences()
+    var courseSubjects: [CourseSubject]? = nil
+    var studyTasks: [StudyTask]? = nil
+    var examRecords: [ExamRecord]? = nil
+    var focusRecords: [FocusRecord]? = nil
     var activeSemester: Semester? { semesters.first { $0.id == activeSemesterID } }
 }
 struct Occurrence: Codable, Hashable, Identifiable {
@@ -354,7 +363,7 @@ enum ScheduleEngine {
             }
         }
         if includePersonal {
-            result += data.events.map {
+            result += data.scheduleEvents.map {
                 Occurrence(id: "event-\($0.id.uuidString)", eventID: $0.id, title: $0.title, location: $0.location,
                            start: $0.start, end: $0.end, color: $0.color, allDay: $0.allDay, done: $0.done, kind: $0.kind, notes: $0.notes)
             }
@@ -475,7 +484,7 @@ enum NLValidate {
             try unique(n.attachments.map(\.id), "附件")
             try unique(n.history.map(\.id), "笔记历史")
             try check(n.history.count <= 30, "每条笔记最多保留 30 个历史版本")
-            try check(n.attachments.allSatisfy { !$0.name.isEmpty && $0.data.count <= 15_000_000 }, "单个附件不能超过 15 MB")
+            try check(n.attachments.allSatisfy { !$0.name.isEmpty && $0.byteCount >= 0 && $0.byteCount <= AttachmentDisk.limit }, "单个附件不能为空或超过 100 MB")
         }
         try check((0...120).contains(d.settings.reminderMinutes) && (1...60).contains(d.settings.liveLead), "提醒时间设置无效")
         try check(["system","light","dark"].contains(d.settings.appearance) && color(d.settings.accent), "外观设置无效")
@@ -485,6 +494,7 @@ enum NLValidate {
             && (8...18).contains(theme.fontSize) && ["soft","outline","solid"].contains(theme.card)
             && (theme.background == "system" || color(theme.background))
             && (1...12).contains(theme.palette.count) && theme.palette.allSatisfy(color), "课表主题设置无效")
+        try ExtendedDomain.validate(d)
         try unique(d.settings.methods, "应用锁方式")
         try check(d.settings.appLock == !d.settings.methods.isEmpty, "应用锁设置不一致")
     }
@@ -652,6 +662,9 @@ struct WidgetSnapshot: Codable {
     var semesterEnd: String?
     var items: [Occurrence]
     var privacy: Bool
+    var schoolTimeZone: String? = nil
+    var dailyPlan: [Occurrence]? = nil
+    var timer: TimerSession? = nil
     static let group = "group.app.nailong.personal"
     static let fileName = "nailong-widget.json"
     static func container() -> URL? {
@@ -665,7 +678,9 @@ struct WidgetSnapshot: Codable {
     static func load() -> WidgetSnapshot? {
         guard let url = container()?.appendingPathComponent(fileName),
               let data = try? Data(contentsOf: url) else { return nil }
-        return try? NLJSON.decode(Self.self, data)
+        guard let value=try? NLJSON.decode(Self.self, data) else{return nil}
+        if let zone=value.schoolTimeZone{UserDefaults.standard.set(zone,forKey:"nailong.school.timezone")}
+        return value
     }
     static func build(_ d: NLData, now: Date = Date()) -> Self {
         let start = SchoolClock.calendar.startOfDay(for: now)
@@ -679,6 +694,13 @@ struct WidgetSnapshot: Codable {
         }
         return Self(generatedAt: now, semester: privateMode ? "学期" : (d.activeSemester?.name ?? "未设置学期"),
                     semesterStart: d.activeSemester?.startDate, semesterEnd: d.activeSemester?.endDate,
-                    items: items, privacy: privateMode)
+                    items: items, privacy: privateMode, schoolTimeZone:d.settings.schoolTimeZone,
+                    dailyPlan:ScheduleEngine.occurrences(d,from:start,to:SchoolClock.add(7,start)).map { item in
+                        var safe=item;safe.notes="";safe.teacher=""
+                        if privateMode{safe.title=item.courseID != nil ? "课程":"安排";safe.location=""}
+                        return safe
+                    },timer:d.timerSession.map{ session in
+                        var safe=session;if privateMode{safe.title="学习计时";safe.subjectID=nil};return safe
+                    })
     }
 }

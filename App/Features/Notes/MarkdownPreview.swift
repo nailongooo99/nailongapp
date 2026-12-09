@@ -109,7 +109,7 @@ struct MarkdownPreview: View {
                                 .accessibilityLabel("复制代码")
                         }
                         ScrollView(.horizontal) {
-                            Text(code.isEmpty ? " " : code).font(.system(.footnote,design:.monospaced))
+                            Text(CodeHighlight.text(code.isEmpty ? " " : code)).font(.system(.footnote,design:.monospaced))
                                 .textSelection(.enabled).fixedSize(horizontal:true,vertical:false)
                         }
                     }.padding(12).background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:9))

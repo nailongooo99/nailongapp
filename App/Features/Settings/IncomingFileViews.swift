@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct InboxList:View {
     @State private var files:[IncomingFile]=[]
     @State private var selection:IncomingFile?
+    @State private var batch=false
     @EnvironmentObject private var store:AppStore
     var body:some View {
         List {
@@ -14,12 +15,36 @@ struct InboxList:View {
                         Button("删除暂存",role:.destructive){do{try IncomingFiles.remove(file);reload()}catch{store.report(error)}}
                     }
             }
+            if files.count>1{
+                Section{Button("批量保存为一篇附件笔记",icon:"paperclip"){batch=true}}
+            }
             Section {Text("共享文件先暂存，不会自动修改课表或备份数据。").font(.footnote).foregroundStyle(.secondary)}
         }.navigationTitle("待处理文件").onAppear(perform:reload)
+            .confirmationDialog("将所有待处理文件作为附件保存？",isPresented:$batch){
+                Button("保存附件笔记"){saveBatch()}
+            }
             .sheet(item:$selection,onDismiss:reload){file in NavigationStack{IncomingFileReview(file:file)}}
             .storeAlert()
     }
     private func reload(){files=IncomingFiles.list()}
+    private func saveBatch(){
+        let selected=files
+        Task{
+            do{
+                let attachments=try await Task.detached(priority:.utility){
+                    try selected.map{file in
+                        let a=Attachment(name:file.name,data:try FileAccess.read(file.url,limit:AttachmentDisk.limit))
+                        return Attachment(file:try AttachmentDisk.externalize(a))
+                    }
+                }.value
+                let body=attachments.map{"[\(NoteLinks.label($0.name))](nailong-attachment://\($0.id.uuidString))"}.joined(separator:"\n")
+                if store.saveNote(Note(title:"分享收集",body:body,attachments:attachments)){
+                    for f in selected{try IncomingFiles.remove(f)}
+                    reload()
+                }
+            }catch{store.report(error);reload()}
+        }
+    }
 }
 struct IncomingFileReview:View {
     let file:IncomingFile
@@ -87,7 +112,7 @@ struct IncomingFileReview:View {
                 Button("作为新学期导入"){importSchedule(false)}
                 Button("替换同名同日期学期",role:.destructive){importSchedule(true)}
                 Button("取消",role:.cancel){}
-            } message:{Text("替换学期会删除原学期课程、调课和加课；关联笔记保留。")}
+            } message:{Text("替换课次与导入的调课记录；匹配的课次保留 ID，旧课程主档及笔记保留。")}
             .confirmationDialog("删除此暂存文件？",isPresented:$confirmDelete,titleVisibility:.visible){
                 Button("删除",role:.destructive){finish()}
             }.storeAlert()
@@ -96,7 +121,7 @@ struct IncomingFileReview:View {
         do {
             let data=try FileAccess.read(file.url,limit:IncomingFiles.limit)
             size=data.count
-            attachmentAvailable=size<=15_000_000
+            attachmentAvailable=size<=AttachmentDisk.limit
             if let candidate=try? NLJSON.decode(BackupFile.self,data) {
                 do{_=try candidate.checked();detectedBackup=candidate}
                 catch{problem="备份校验失败："+error.localizedDescription}
@@ -121,7 +146,7 @@ struct IncomingFileReview:View {
     }
     private func saveAttachment() {
         do {
-            let data=try FileAccess.read(file.url,limit:15_000_000)
+            let data=try FileAccess.read(file.url,limit:AttachmentDisk.limit)
             let attachment=Attachment(name:file.name,data:data)
             let isImage=UTType(filenameExtension:(file.name as NSString).pathExtension)?.conforms(to:.image)==true
             let link=(isImage ? "!" : "")+"[\(NoteLinks.label(file.name))](nailong-attachment://\(attachment.id.uuidString))"

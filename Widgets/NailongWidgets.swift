@@ -30,7 +30,8 @@ struct ScheduleProvider:TimelineProvider{
         let limit=SchoolClock.add(7,now)
         var dates:Set<Date>=[now]
         for i in 1...7{dates.insert(SchoolClock.calendar.startOfDay(for:SchoolClock.add(i,now)))}
-        for item in snapshot?.items ?? []{
+        if let timer=snapshot?.timer,timer.end>now{dates.insert(timer.end)}
+        for item in (snapshot?.items ?? [])+(snapshot?.dailyPlan ?? []){
             for date in [item.start,item.end] where date>now && date<limit{dates.insert(date)}
         }
         let entries=dates.sorted().prefix(150).map{ScheduleEntry(date:$0,snapshot:snapshot)}
@@ -234,5 +235,7 @@ struct NailongWidgetBundle:WidgetBundle{
         TodayScheduleWidget()
         SemesterProgressWidget()
         if #available(iOS 16.1,*){CourseLiveWidget()}
+        if #available(iOS 18.0,*){NewNoteControl();FocusControl();TodayControl()}
+        DailyPlanWidget()
     }
 }

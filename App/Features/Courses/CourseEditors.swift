@@ -262,7 +262,7 @@ struct OccurrenceDetail: View {
     }
     var course: Course? { store.data.courses.first{$0.id==item.courseID} }
     var term: Semester? { store.data.semesters.first{$0.id==course?.semesterID} }
-    var event: PersonalEvent? { store.data.events.first{$0.id==item.eventID} }
+    var event: PersonalEvent? { store.data.scheduleEvents.first{$0.id==item.eventID} }
     var body: some View {
         List {
             Section {
@@ -303,7 +303,7 @@ struct OccurrenceDetail: View {
                     }
                     Button("编辑事项", icon: "pencil") { sheet = .event }
                     Button(event.done ? "标记未完成" : "标记完成", icon: event.done ? "circle" : "checkmark.circle") {
-                        store.perform { d in if let i=d.events.firstIndex(where:{$0.id==event.id}) { d.events[i].done.toggle() } }
+                        store.perform { $0.setCompleted(event.id) }
                     }
                 }
             }
@@ -314,7 +314,7 @@ struct OccurrenceDetail: View {
                 Button("删除", icon: "trash", role:.destructive) {
                     if let id=item.extraLessonID { store.perform { $0.extras.removeAll { $0.id == id } } }
                     else if let id=item.courseID { store.deleteCourse(id) }
-                    if let id=item.eventID { store.perform{$0.events.removeAll{$0.id==id}} }
+                    if let id=item.eventID { store.perform{$0.removeScheduleItem(id)} }
                     dismiss()
                 }
             } message: { Text("重复课程删除将移除所有周次与调课，关联笔记会保留。") }
@@ -322,7 +322,12 @@ struct OccurrenceDetail: View {
                 NavigationStack {
                     switch e {
                     case .course: if let course,let term { CourseEditor(course:course,semester:term) }
-                    case .event: if let event { EventEditor(event:event) }
+                    case .event:
+                        if let event {
+                            if let task=store.data.tasks.first(where:{$0.id==event.id}){StudyTaskEditor(task:task)}
+                            else if let exam=store.data.exams.first(where:{$0.id==event.id}){ExamEditor(exam:exam)}
+                            else{EventEditor(event:event)}
+                        }
                     case .change:
                         if let course, let term, let id = item.extraLessonID, let extra = store.data.extras.first(where: {$0.id == id}) {
                             ExtraLessonEditor(course: course, term: term, lesson: extra)

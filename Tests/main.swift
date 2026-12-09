@@ -248,7 +248,57 @@ do {
     try NLValidate.data(taskData)
     taskData.events[0].courseID=UUID()
     rejects("task references missing course"){try NLValidate.data(taskData)}
-    print("PASS: \(assertions) schedule, migration, extras, note links, formatting, backup, timers and privacy assertions.")
+    var v2data=NLData(semesters:[term],activeSemesterID:term.id)
+    var monday=course; monday.semesterID=term.id
+    var wednesday=monday; wednesday.id=UUID(); wednesday.weekday=3
+    v2data.courses=[monday,wednesday]
+    v2data.notes=[Note(title:"高数资料",courseID:monday.id)]
+    v2data.events=[PersonalEvent(title:"期末",kind:"考试",courseID:monday.id),
+                     PersonalEvent(title:"习题",kind:"作业",courseID:wednesday.id)]
+    v2data.normalizeSubjects();v2data.migrateLegacyEvents()
+    expect(v2data.subjects.count==1,"same-name rules have one stable subject")
+    expect(v2data.courses[0].subjectID==v2data.courses[1].subjectID,"shared subject identity")
+    let master=v2data.subjects[0].id
+    expect(v2data.notes[0].subjectID==master,"legacy note attaches to master")
+    expect(v2data.tasks.count==1 && v2data.exams.count==1 && v2data.events.isEmpty,"legacy events split")
+    expect(v2data.tasks[0].subjectID==master && v2data.exams[0].subjectID==master,"migrated associations")
+    var unscheduled=StudyTask(title:"阅读",due:timerStart,repetition:.weekly,subjectID:master)
+    v2data.tasks.append(unscheduled)
+    expect(!v2data.scheduleEvents.contains{$0.id==unscheduled.id},"unscheduled tasks do not occupy time")
+    v2data.setCompleted(unscheduled.id)
+    let child=v2data.tasks.last!
+    expect(child.due==SchoolClock.add(7,timerStart) && child.status == .pending,"weekly recurrence")
+    let count=v2data.tasks.count
+    v2data.setCompleted(unscheduled.id);v2data.setCompleted(unscheduled.id)
+    expect(v2data.tasks.count==count,"reopening does not duplicate recurrence")
+    unscheduled.plannedStart=timerStart
+    expect(unscheduled.projectedEvent?.start==timerStart,"scheduled task projection")
+    let file=Attachment(name:"a.txt",data:Data("hello".utf8))
+    var attachmentNote=Note(title:"版本",attachments:[file])
+    attachmentNote.history=[NoteRevision(attachmentNote)]
+    attachmentNote.attachments=[]
+    expect(attachmentNote.history[0].attachments?.first?.data==file.data,"revision preserves deleted attachment")
+    let portable=try NLJSON.decode(Note.self,NLJSON.encode(attachmentNote))
+    expect(portable.history[0].attachments?.first?.data==file.data,"portable revision roundtrip")
+    let rootFolder=NoteFolder(name:"课程")
+    let subFolder=NoteFolder(name:"资料",parentID:rootFolder.id)
+    v2data.folders=[rootFolder,subFolder]
+    expect(ExtendedDomain.folderPath(subFolder,folders:v2data.folders)=="课程 / 资料","nested folder path")
+    var cyclic=v2data;cyclic.folders[0].parentID=subFolder.id
+    rejects("folder cycle"){try NLValidate.data(cyclic)}
+    var incomingTerm=term;incomingTerm.id=UUID()
+    var incomingRule=monday;incomingRule.id=UUID();incomingRule.semesterID=incomingTerm.id;incomingRule.subjectID=nil
+    let incoming=NLData(semesters:[incomingTerm],activeSemesterID:incomingTerm.id,courses:[incomingRule])
+    try ScheduleMerge.replace(&v2data,with:incoming,oldTerm:term)
+    expect(v2data.activeSemesterID==term.id && v2data.courses.first?.id==monday.id,"reimport preserves semester and matched rule")
+    expect(v2data.notes.first?.subjectID==master && v2data.tasks.first?.subjectID==master,"reimport preserves business links")
+    let focus=FocusRecord(session:linked.timerSession!,at:timerStart.addingTimeInterval(90),subjectID:master)
+    expect(focus.seconds==90 && focus.subjectID==master,"actual study duration")
+    v2data.focusHistory=[focus]
+    let encoded=try NLJSON.encode(BackupFile(data:v2data))
+    let decoded=try NLJSON.decode(BackupFile.self,encoded).checked()
+    expect(decoded.tasks.count==v2data.tasks.count && decoded.exams.count==1 && decoded.focusHistory.count==1,"new entities portable backup")
+    print("PASS: \(assertions) domain assertions (legacy + v1.0 refactor).")
 } catch {
     fputs("FAIL: \(error)\n",stderr);exit(1)
 }

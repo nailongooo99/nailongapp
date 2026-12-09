@@ -3,57 +3,6 @@ import CoreData
 import WidgetKit
 
 @MainActor
-final class SnapshotPersistence {
-    private let context: NSManagedObjectContext
-    init() throws {
-        let model = NSManagedObjectModel()
-        let entity = NSEntityDescription()
-        entity.name = "NailongSnapshot"
-        entity.managedObjectClassName = NSStringFromClass(NSManagedObject.self)
-        let key = NSAttributeDescription()
-        key.name = "key"; key.attributeType = .stringAttributeType; key.isOptional = false
-        let payload = NSAttributeDescription()
-        payload.name = "payload"; payload.attributeType = .binaryDataAttributeType; payload.isOptional = false
-        payload.allowsExternalBinaryDataStorage = true
-        entity.properties = [key, payload]
-        entity.uniquenessConstraints = [["key"]]
-        model.entities = [entity]
-        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
-        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                   appropriateFor: nil, create: true).appendingPathComponent("nailong", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try coordinator.addPersistentStore(ofType: NSSQLiteStoreType, configurationName: nil,
-                                          at: directory.appendingPathComponent("nailong.sqlite"), options: [
-            NSMigratePersistentStoresAutomaticallyOption: true, NSInferMappingModelAutomaticallyOption: true,
-            NSPersistentStoreFileProtectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-        ])
-        context = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
-        context.persistentStoreCoordinator = coordinator
-        context.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy
-    }
-    func record() throws -> NSManagedObject? {
-        let request = NSFetchRequest<NSManagedObject>(entityName: "NailongSnapshot")
-        request.predicate = NSPredicate(format: "key == %@", "primary")
-        request.fetchLimit = 1
-        return try context.fetch(request).first
-    }
-    func load() throws -> NLData {
-        guard let object = try record() else { return NLData() }
-        guard let raw = object.value(forKey: "payload") as? Data else { throw NLFailure("数据库记录缺失，未覆盖原数据") }
-        return try NLJSON.decode(BackupFile.self, raw).checked()
-    }
-    func save(_ data: NLData) throws {
-        let raw = try NLJSON.encode(BackupFile(data: data))
-        guard raw.count <= 150_000_000 else { throw NLFailure("数据库快照达到 150 MB 上限，请导出并清理较大的附件") }
-        let object = try record() ?? NSEntityDescription.insertNewObject(forEntityName: "NailongSnapshot", into: context)
-        object.setValue("primary", forKey: "key")
-        object.setValue(raw, forKey: "payload")
-        do { try context.save() }
-        catch { context.rollback(); throw error }
-    }
-}
-
-@MainActor
 final class AppStore: ObservableObject {
     static let shared = AppStore()
     @Published private(set) var data = NLData()
@@ -67,37 +16,93 @@ final class AppStore: ObservableObject {
     let calendar = CalendarService()
     let live = LiveService()
     private let notifications = NotificationService()
-    private var db: SnapshotPersistence?
+    private var db: EntityPersistence?
+    private var pendingNoteWrite = false
     private var refreshTask: Task<Void, Never>?
     private var syncTask: Task<Void, Never>?
     private var lastFingerprint: ScheduleFingerprint?
     init() { load() }
     struct ScheduleFingerprint: Equatable {
         var terms: [Semester]; var active: UUID?; var courses: [Course]; var changes: [CourseChange]; var extras: [ExtraLesson]
-        var events: [PersonalEvent]; var timer: TimerSession?; var prefs: Preferences
+        var events: [PersonalEvent]; var timer: TimerSession?; var prefs: Preferences; var tasks: [StudyTask]
     }
     var fingerprint: ScheduleFingerprint {
         .init(terms: data.semesters, active: data.activeSemesterID, courses: data.courses,
-              changes: data.changes, extras: data.extras, events: data.events, timer: data.timerSession, prefs: data.settings)
+              changes: data.changes, extras: data.extras, events: data.scheduleEvents, timer: data.timerSession, prefs: data.settings, tasks: data.tasks)
     }
     func load() {
         do {
-            let p = try SnapshotPersistence()
-            data = try p.load()
+            let p = try EntityPersistence()
+            var loaded: NLData
+            if let existing = try p.load() {
+                loaded = existing
+            } else {
+                if FileManager.default.fileExists(atPath: p.directory.appendingPathComponent("nailong.sqlite").path) {
+                    loaded = try LegacySnapshotReader().load()
+                } else { loaded = NLData() }
+                if loaded.settings.schoolTimeZone == nil { loaded.settings.schoolTimeZone = TimeZone.current.identifier }
+                UserDefaults.standard.set(loaded.settings.schoolTimeZone, forKey: "nailong.school.timezone")
+                loaded.normalizeSubjects(); loaded.migrateLegacyEvents()
+                try NLValidate.data(loaded)
+                loaded = try p.save(loaded, previous: nil)
+            }
+            UserDefaults.standard.set(loaded.settings.schoolTimeZone ?? TimeZone.current.identifier, forKey: "nailong.school.timezone")
+            try NLValidate.data(loaded)
+            data = loaded
             db = p; storageError = nil
+            finishExpiredTimer()
         } catch { db = nil; storageError = error.localizedDescription }
     }
     func commit(_ change: (inout NLData) throws -> Void) throws {
         guard let db else { throw NLFailure("本地数据库未打开，禁止写入以保护原数据") }
+        guard !pendingNoteWrite else { throw NLFailure("笔记正在后台保存，请稍后重试") }
         var next = data
         try change(&next)
-        try NLValidate.data(next)
-        try db.save(next)
-        data = next
+        next.normalizeSubjects()
+        next.migrateLegacyEvents()
+        // Clean stale optional associations when the related item is deleted.
+        for i in next.tasks.indices {
+            if let id = next.tasks[i].noteID, !next.notes.contains(where: {$0.id == id}) { next.tasks[i].noteID = nil }
+            if let id = next.tasks[i].examID, !next.exams.contains(where: {$0.id == id}) { next.tasks[i].examID = nil }
+        }
+        let previousZone = UserDefaults.standard.string(forKey: "nailong.school.timezone")
+        UserDefaults.standard.set(next.settings.schoolTimeZone ?? TimeZone.current.identifier, forKey: "nailong.school.timezone")
+        do {
+            try NLValidate.data(next)
+            data = try db.save(next, previous: data)
+        } catch {
+            UserDefaults.standard.set(previousZone, forKey: "nailong.school.timezone")
+            throw error
+        }
+        publishSearch()
         if lastFingerprint != fingerprint {
             refresh()
         }
     }
+    /// The automatic editor path writes a single note without blocking the UI.
+    /// Other writes are briefly rejected while this transaction is pending, preventing stale overwrite.
+    func saveNoteInBackground(_ note: Note, expected: Note?) async throws -> Note {
+        guard let db, !pendingNoteWrite else { throw NLFailure("数据库暂时忙碌，请重试") }
+        guard data.notes.first(where: {$0.id == note.id}) == expected else { throw NLFailure("笔记在另一编辑器中发生修改") }
+        var next = data
+        if let index = next.notes.firstIndex(where: {$0.id == note.id}) { next.notes[index] = note }
+        else { next.notes.append(note) }
+        next.normalizeSubjects()
+        try NLValidate.data(next)
+        guard let index = next.notes.firstIndex(where: {$0.id == note.id}) else { throw NLFailure("找不到笔记") }
+        pendingNoteWrite = true
+        defer { pendingNoteWrite = false }
+        let stored = try await db.saveNote(next.notes[index], position: index)
+        if let i = data.notes.firstIndex(where: {$0.id == note.id}) { data.notes[i] = stored }
+        else { data.notes.append(stored) }
+        publishSearch()
+        return stored
+    }
+    func notePage(search:String,folder:UUID?,filter:String,limit:Int) async throws -> (ids:[UUID],total:Int) {
+        guard let db else{throw NLFailure("数据库不可用")}
+        return try await db.notePage(search:search,folder:folder,filter:filter,limit:limit)
+    }
+    func publishSearch(){let snapshot=data;Task{await SpotlightService.shared.update(snapshot)}}
     @discardableResult func perform(_ change: (inout NLData) throws -> Void) -> Bool {
         do { try commit(change); return true }
         catch { message = error.localizedDescription; return false }
@@ -110,6 +115,7 @@ final class AppStore: ObservableObject {
         guard storageError == nil else { return }
         lastFingerprint = fingerprint
         publishWidget()
+        publishSearch()
         let previousTask = refreshTask
         previousTask?.cancel()
         let snapshot = data
@@ -121,6 +127,7 @@ final class AppStore: ObservableObject {
             guard !Task.isCancelled else { return }
             reminderStatus = status
             await notifications.timer(snapshot.timerSession,enabled:snapshot.settings.reminders)
+            await TaskReminderService.refresh(snapshot.tasks, enabled: snapshot.settings.reminders)
             guard !Task.isCancelled else{return}
             liveStatus = await live.reconcile(snapshot)
         }
@@ -192,11 +199,14 @@ final class AppStore: ObservableObject {
             } catch { report(error) }
         }
     }
-    func startTimer(_ mode: TimerMode, title: String? = nil, minutes: Int, until: Date? = nil) throws {
+    func startTimer(_ mode: TimerMode, title: String? = nil, minutes: Int, until: Date? = nil, subjectID: UUID? = nil) throws {
         let now=Date()
         let end=until ?? now.addingTimeInterval(Double(minutes)*60)
-        let session=TimerSession(mode:mode,title:title ?? mode.rawValue+"计时",start:now,end:end)
-        try commit { $0.timerSession=session }
+        let session=TimerSession(mode:mode,title:title ?? mode.rawValue+"计时",start:now,end:end,subjectID:subjectID)
+        try commit { d in
+            if let prior = d.timerSession, !d.focusHistory.contains(where: {$0.id == prior.id}) { d.focusHistory.append(FocusRecord(session: prior, at: now)) }
+            d.timerSession=session
+        }
         Task {
             await refreshTask?.value
             guard data.timerSession?.id == session.id else{return}
@@ -207,8 +217,15 @@ final class AppStore: ObservableObject {
         }
     }
     func stopTimer() {
-        guard perform({$0.timerSession=nil}) else {return}
-        Task {await refreshTask?.value;await notifications.timer(nil,enabled:false);await live.endAll();liveStatus="已结束"}
+        guard let session = data.timerSession else { return }
+        guard perform({ d in
+            if !d.focusHistory.contains(where: {$0.id == session.id}) { d.focusHistory.append(FocusRecord(session: session, at: Date())) }
+            d.timerSession = nil
+        }) else {return}
+        Task {await refreshTask?.value;await live.end(occurrenceID: session.occurrence.id);liveStatus="计时已结束"}
+    }
+    func finishExpiredTimer() {
+        if let timer = data.timerSession, timer.end <= Date() { stopTimer() }
     }
     func endLive() {
         Task { await live.endAll(); liveStatus = "已结束" }
@@ -248,7 +265,17 @@ final class AppStore: ObservableObject {
     }
     func saveEvent(_ event: PersonalEvent) -> Bool {
         perform { d in
-            if let index = d.events.firstIndex(where: { $0.id == event.id }) { d.events[index] = event }
+            try NLValidate.check(!ExtendedDomain.key(event.title).isEmpty && event.start<event.end,"日程名称与起止时间无效")
+            if let index = d.tasks.firstIndex(where: {$0.id == event.id}) {
+                d.tasks[index].title = event.title
+                d.tasks[index].details = event.notes
+                d.tasks[index].plannedStart = event.allDay ? nil : event.start
+                d.tasks[index].plannedMinutes = max(1,min(1440,Int(event.end.timeIntervalSince(event.start)/60)))
+                d.tasks[index].modified = Date()
+            } else if let index = d.exams.firstIndex(where: {$0.id == event.id}) {
+                d.exams[index].title = event.title; d.exams[index].start = event.start; d.exams[index].end = event.end
+                d.exams[index].notes = event.notes; d.exams[index].location = event.location; d.exams[index].completed = event.done;d.exams[index].allDay=event.allDay
+            } else if let index = d.events.firstIndex(where: { $0.id == event.id }) { d.events[index] = event }
             else { d.events.append(event) }
         }
     }
@@ -259,29 +286,24 @@ final class AppStore: ObservableObject {
         }
     }
     func importSchedule(_ incoming: NLData, replaceSameTerm: Bool) throws {
-        guard let s = incoming.activeSemester else { throw NLFailure("导入数据缺少学期") }
+        guard let imported = incoming.activeSemester else { throw NLFailure("导入数据缺少学期") }
         try commit { d in
-            let same = d.semesters.filter { $0.name == s.name && $0.startDate == s.startDate && $0.endDate == s.endDate }
-            if !same.isEmpty {
-                guard replaceSameTerm else { throw NLFailure("同名、同起止日期学期已经存在；如需替换请选择替换模式") }
-                let termIDs = Set(same.map(\.id))
-                let courseIDs = Set(d.courses.filter { termIDs.contains($0.semesterID) }.map(\.id))
-                d.semesters.removeAll { termIDs.contains($0.id) }
-                d.courses.removeAll { courseIDs.contains($0.id) }
-                d.changes.removeAll { courseIDs.contains($0.courseID) }
-                d.extras.removeAll { courseIDs.contains($0.courseID) }
-                for i in d.notes.indices where d.notes[i].courseID.map(courseIDs.contains) == true { d.notes[i].courseID = nil }
-                for i in d.events.indices where d.events[i].courseID.map(courseIDs.contains) == true {d.events[i].courseID=nil}
+            if let oldTerm = d.semesters.first(where: {$0.name == imported.name && $0.startDate == imported.startDate && $0.endDate == imported.endDate}) {
+                guard replaceSameTerm else { throw NLFailure("同名、同起止日期学期已经存在；请选择替换模式") }
+                try ScheduleMerge.replace(&d, with: incoming, oldTerm: oldTerm)
+            } else {
+                d.semesters += incoming.semesters; d.courses += incoming.courses
+                d.subjects += incoming.subjects; d.changes += incoming.changes; d.extras += incoming.extras
+                d.activeSemesterID = imported.id
             }
-            d.semesters += incoming.semesters; d.courses += incoming.courses; d.changes += incoming.changes; d.extras += incoming.extras
-            d.activeSemesterID = s.id
         }
     }
     func restore(_ backup: NLData, merge: Bool) -> Bool {
         do {
             let directory = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            let recovery = directory.appendingPathComponent("nailong-before-restore-\(UUID().uuidString).json")
-            try NLJSON.encode(BackupFile(data: data)).write(to: recovery, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            let recovery = directory.appendingPathComponent("nailong-recovery",isDirectory:true)
+            try FileManager.default.createDirectory(at:recovery,withIntermediateDirectories:true)
+            _ = try FolderBackupService.create(data,at:recovery)
             try commit { current in
                 if merge {
                     func union<T: Identifiable>(_ old: [T], _ new: [T]) -> [T] where T.ID: Hashable {
@@ -295,6 +317,10 @@ final class AppStore: ObservableObject {
                     current.events = union(current.events, backup.events)
                     current.folders = union(current.folders, backup.folders)
                     current.notes = union(current.notes, backup.notes)
+                    current.subjects = union(current.subjects, backup.subjects)
+                    current.tasks = union(current.tasks, backup.tasks)
+                    current.exams = union(current.exams, backup.exams)
+                    current.focusHistory = union(current.focusHistory, backup.focusHistory)
                     if current.activeSemesterID == nil { current.activeSemesterID = backup.activeSemesterID }
                 } else {
                     let oldLock = current.settings.appLock
@@ -306,7 +332,7 @@ final class AppStore: ObservableObject {
                     current.timerSession = nil
                 }
             }
-            message = "恢复完成。恢复前的安全备份已保存到“文件”中的 nailong 文稿目录。"
+            message = "恢复完成。恢复前的安全备份已保存到“文件”中的 nailong/nailong-recovery 目录。"
             return true
         } catch { report(error); return false }
     }

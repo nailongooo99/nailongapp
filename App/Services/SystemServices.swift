@@ -32,7 +32,7 @@ final class NotificationService {
         let horizon = SchoolClock.add(365, now)
         let items = ScheduleEngine.occurrences(data, from: now, to: horizon).filter {
             !$0.done && $0.start.addingTimeInterval(-Double(data.settings.reminderMinutes * 60)) > now
-        }.prefix(60)
+        }.prefix(data.tasks.contains{!$0.status.closed && $0.reminders.contains(where:{$0>now})} ? 40 : 60)
         var total = 0
         do {
             for item in items {
@@ -45,7 +45,8 @@ final class NotificationService {
                 content.sound = .default
                 content.threadIdentifier = "nailong.schedule"
                 content.userInfo = ["occurrence": item.id]
-                let parts = SchoolClock.calendar.dateComponents([.year,.month,.day,.hour,.minute,.second], from: triggerDate)
+                var parts = SchoolClock.calendar.dateComponents([.year,.month,.day,.hour,.minute,.second], from: triggerDate)
+                parts.timeZone = SchoolClock.calendar.timeZone
                 let request = UNNotificationRequest(identifier: prefix + item.id, content: content,
                     trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
                 try await center.add(request)
@@ -128,7 +129,7 @@ final class CalendarService {
         if let s = d.activeSemester, let a = SchoolClock.parse(s.startDate), let b = SchoolClock.parse(s.endDate) {
             from = min(from, a); to = max(to, SchoolClock.add(1,b))
         }
-        for e in d.events { from = min(from, e.start); to = max(to, e.end) }
+        for e in d.scheduleEvents { from = min(from, e.start); to = max(to, e.end) }
         try NLValidate.check(to.timeIntervalSince(from) < 10 * 366 * 86400, "同步日期跨度超过 10 年，请缩小日程范围")
         let desired = ScheduleEngine.occurrences(d, from: from, to: to)
         // Personal events may lie far from the active term; the engine enumerates only the term dates.
@@ -188,7 +189,12 @@ final class LiveService {
             if activity.attributes.occurrenceID == item.id, activity.attributes.title == attrs.title,
                activity.attributes.location == attrs.location, activity.contentState == state { return }
         }
-        await endAll()
+        // Replace only the same activity class (course vs timer), never the other.
+        let isTimer = item.id.hasPrefix("timer-")
+        for activity in Activity<CourseActivityAttributes>.activities
+            where activity.attributes.occurrenceID.hasPrefix("timer-") == isTimer {
+            await end(occurrenceID: activity.attributes.occurrenceID)
+        }
         if #available(iOS 26.0, *), scheduled, item.start.addingTimeInterval(-Double(preferences.liveLead * 60)) > now {
             let trigger = item.start.addingTimeInterval(-Double(preferences.liveLead * 60))
             let alert = AlertConfiguration(title: "即将开始", body: "查看实时活动与倒计时", sound: .default)
@@ -204,6 +210,14 @@ final class LiveService {
             _ = try Activity<CourseActivityAttributes>.request(attributes: attrs, contentState: state, pushType: nil)
         }
         #endif
+    }
+    func end(occurrenceID: String) async {
+        if #available(iOS 16.1, *) {
+            for a in Activity<CourseActivityAttributes>.activities where a.attributes.occurrenceID == occurrenceID {
+                if #available(iOS 16.2, *) { await a.end(nil, dismissalPolicy: .immediate) }
+                else { await a.end(using: nil, dismissalPolicy: .immediate) }
+            }
+        }
     }
     func endAll() async {
         if #available(iOS 16.1, *) {

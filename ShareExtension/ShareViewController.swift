@@ -7,7 +7,9 @@ final class ShareViewController:UIViewController {
     private let status=UILabel()
     private let save=UIButton(type:.system)
     private let close=UIButton(type:.system)
-    private var provider:NSItemProvider?
+    private var providers:[NSItemProvider]=[]
+    private var successes=0
+    private var problems:[String]=[]
     private var started=false
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -34,66 +36,74 @@ final class ShareViewController:UIViewController {
             stack.centerYAnchor.constraint(equalTo:view.safeAreaLayoutGuide.centerYAnchor)
         ])
         preferredContentSize=CGSize(width:360,height:300)
-        provider=(extensionContext?.inputItems as? [NSExtensionItem])?.flatMap{$0.attachments ?? []}.first(where: {
-            $0.hasItemConformingToTypeIdentifier(UTType.json.identifier) ||
+        providers=(extensionContext?.inputItems as? [NSExtensionItem])?.flatMap{$0.attachments ?? []}.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) ||
             $0.hasItemConformingToTypeIdentifier(UTType.data.identifier) ||
             $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
-        })
-        if provider == nil{status.text="没有可导入的文件。";save.isEnabled=false}
+        } ?? []
+        if providers.isEmpty{status.text="没有可导入的内容。";save.isEnabled=false}
+        else{status.text="收到 \(providers.count) 项分享内容。先暂存，稍后在 nailong 中确认导入。"}
     }
     @objc private func stage() {
-        guard !started,let provider else{return}
+        guard !started,!providers.isEmpty else{return}
         guard let directory=IncomingFiles.sharedDirectory() else {
             status.text="共享容器不可用，请检查 nailong 和分享扩展的 App Groups 签名。";return
         }
-        started=true;save.isEnabled=false;close.isEnabled=false;status.text="正在保存文件…"
-        let choices=[UTType.json.identifier,UTType.plainText.identifier,UTType.data.identifier].filter{
-            provider.hasItemConformingToTypeIdentifier($0)
-        }
-        copy(provider,types:choices,directory:directory)
+        started=true;save.isEnabled=false;close.isEnabled=false
+        successes=0;problems=[]
+        process(0,directory:directory)
     }
-    private func copy(_ provider:NSItemProvider,types:[String],directory:URL) {
-        guard let type=types.first else{finish(.failure(IncomingFiles.error("无法读取分享内容")));return}
-        provider.loadFileRepresentation(forTypeIdentifier:type){[weak self] url,error in
-            guard let self else{return}
-            if let url {
-                do {
-                    var name=provider.suggestedName ?? url.lastPathComponent
-                    if (name as NSString).pathExtension.isEmpty {
-                        name += "."+(UTType(type)?.preferredFilenameExtension ?? "json")
-                    }
-                    _=try IncomingFiles.stage(url,name:name,directory:directory)
-                    self.finish(.success(()))
-                }catch{self.finish(.failure(error))}
-            } else if type==UTType.plainText.identifier {
-                provider.loadItem(forTypeIdentifier:type,options:nil){item,_ in
-                    if let string=item as? String {
-                        do{
-                            _=try IncomingFiles.stage(Data(string.utf8),name:provider.suggestedName ?? "shared.txt",directory:directory)
-                            self.finish(.success(()))
-                        }catch{self.finish(.failure(error))}
-                    }else if let data=item as? Data {
-                        do{
-                            _=try IncomingFiles.stage(data,name:provider.suggestedName ?? "shared.txt",directory:directory)
-                            self.finish(.success(()))
-                        }catch{self.finish(.failure(error))}
-                    }else {self.copy(provider,types:Array(types.dropFirst()),directory:directory)}
-                }
-            }else {self.copy(provider,types:Array(types.dropFirst()),directory:directory)}
-        }
-    }
-    private func finish(_ result:Result<Void,Error>) {
-        DispatchQueue.main.async {
-            self.close.isEnabled=true
-            switch result {
-            case .success:
-                self.status.text="已保存。请打开 nailong，在待处理文件中确认操作。原数据库没有被修改。"
-                self.close.setTitle("完成",for:.normal)
-            case .failure(let error):
-                self.status.text=error.localizedDescription
-                self.save.isEnabled=true
-                self.started=false
+    private func process(_ index:Int,directory:URL){
+        guard index<providers.count else{
+            DispatchQueue.main.async {
+                self.status.text="成功暂存 \(self.successes)/\(self.providers.count) 项。"+(self.problems.isEmpty ? "" : "\n失败："+self.problems.joined(separator:"；"))+"\n打开 nailong 后确认处理。"
+                self.close.isEnabled=true;self.close.setTitle("完成",for:.normal)
             }
+            return
+        }
+        let provider=providers[index]
+        DispatchQueue.main.async{self.status.text="正在保存 \(index+1)/\(self.providers.count)…"}
+        let completion:(Result<Void,Error>)->Void={[weak self] result in
+            guard let self else{return}
+            switch result{case .success:self.successes += 1;case .failure(let error):self.problems.append(error.localizedDescription)}
+            self.process(index+1,directory:directory)
+        }
+        if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) &&
+            !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier){
+            provider.loadItem(forTypeIdentifier:UTType.url.identifier,options:nil){item,_ in
+                let value=(item as? URL)?.absoluteString ?? (item as? String)
+                if let value,let url=URL(string:value),["http","https"].contains(url.scheme ?? ""){
+                    do{_=try IncomingFiles.stage(Data(value.utf8),name:"网页链接.txt",directory:directory);completion(.success(()))}
+                    catch{completion(.failure(error))}
+                }else{completion(.failure(IncomingFiles.error("无法读取网页地址")))}
+            }
+            return
+        }
+        let preferred=[UTType.json.identifier,UTType.pdf.identifier,UTType.image.identifier,UTType.audio.identifier,UTType.movie.identifier,UTType.plainText.identifier,UTType.data.identifier]
+        let types=preferred.filter{provider.hasItemConformingToTypeIdentifier($0)}
+        copy(provider,types:types,directory:directory,completion:completion)
+    }
+    private func copy(_ provider:NSItemProvider,types:[String],directory:URL,completion:@escaping(Result<Void,Error>)->Void){
+        guard let type=types.first else{completion(.failure(IncomingFiles.error("无法读取分享内容")));return}
+        provider.loadFileRepresentation(forTypeIdentifier:type){[weak self] url,_ in
+            guard let self else{return}
+            if let url{
+                do{
+                    var name=provider.suggestedName ?? url.lastPathComponent
+                    if (name as NSString).pathExtension.isEmpty{
+                        let ext=url.pathExtension.isEmpty ? (UTType(type)?.preferredFilenameExtension ?? "dat") : url.pathExtension
+                        name += "."+ext
+                    }
+                    _=try IncomingFiles.stage(url,name:name,directory:directory);completion(.success(()))
+                }catch{completion(.failure(error))}
+            }else if type==UTType.plainText.identifier{
+                provider.loadItem(forTypeIdentifier:type,options:nil){item,_ in
+                    if let bytes=(item as? String).map({Data($0.utf8)}) ?? (item as? Data){
+                        do{_=try IncomingFiles.stage(bytes,name:provider.suggestedName ?? "shared.txt",directory:directory);completion(.success(()))}
+                        catch{completion(.failure(error))}
+                    }else{self.copy(provider,types:Array(types.dropFirst()),directory:directory,completion:completion)}
+                }
+            }else{self.copy(provider,types:Array(types.dropFirst()),directory:directory,completion:completion)}
         }
     }
     @objc private func done(){extensionContext?.completeRequest(returningItems:nil,completionHandler:nil)}

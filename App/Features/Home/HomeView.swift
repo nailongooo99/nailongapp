@@ -6,6 +6,7 @@ struct HomeView: View {
     @State private var selected: Occurrence?
     @State private var systemSelected: SystemEvent?
     @State private var showTimer=false
+    @State private var showCompletedCourses=false
     @ObservedObject private var systemCalendar = SystemCalendarModel.shared
     enum HomeEdit: String, Identifiable {
         case semester, course, event, note
@@ -69,9 +70,17 @@ struct HomeView: View {
                         }
                         ProgressView(value: Double(done), total: Double(max(courses.count,1)))
                         if courses.isEmpty { Text("没有排课").font(.subheadline).foregroundStyle(.secondary) }
-                        ForEach(courses) { item in
+                        let remaining = courses.filter {$0.end > now}
+                        ForEach(remaining) { item in
                             Button { selected = item } label: { OccurrenceRow(item:item,now:now) }.buttonStyle(.plain)
-                            if item.id != courses.last?.id { Divider() }
+                            if item.id != remaining.last?.id { Divider() }
+                        }
+                        if done > 0 {
+                            DisclosureGroup("已结束课程（\(done)）", isExpanded: $showCompletedCourses) {
+                                ForEach(courses.filter {$0.end <= now}) { item in
+                                    Button { selected = item } label: { OccurrenceRow(item:item,now:now) }.buttonStyle(.plain)
+                                }
+                            }.font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     let personal = items.filter { $0.eventID != nil }
@@ -86,9 +95,20 @@ struct HomeView: View {
                         ForEach(personal) { item in
                             HStack {
                                 Button {
-                                    store.perform { d in if let i = d.events.firstIndex(where: { $0.id == item.eventID }) { d.events[i].done.toggle() } }
+                                    if let id = item.eventID { store.perform { $0.setCompleted(id) } }
                                 } label: { Image(systemName: item.done ? "checkmark.circle.fill" : "circle").font(.title3) }.buttonStyle(.plain)
                                 Button { selected = item } label: { OccurrenceRow(item:item,now:now) }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    let due = store.data.tasks.filter { task in
+                        !task.status.closed && (task.due.map { $0 < SchoolClock.add(1,SchoolClock.calendar.startOfDay(for: now)) } ?? false)
+                    }
+                    if !due.isEmpty {
+                        InfoCard {
+                            Label("待完成任务", systemImage: "checklist").font(.headline)
+                            ForEach(due.prefix(5)) { task in
+                                NavigationLink { StudyTaskEditor(task: task) } label: { StudyTaskRow(task: task) }
                             }
                         }
                     }
