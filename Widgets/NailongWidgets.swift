@@ -172,7 +172,10 @@ struct CourseLiveWidget:Widget{
                     HStack{
                         Label("nailong",systemImage:"graduationcap.fill").font(.caption.weight(.semibold))
                         Spacer()
-                        Text(timeline.date < context.state.start ? "即将上课" : timeline.date < context.state.end ? "上课中" : "已结束").font(.caption)
+                        Text(timeline.date >= context.state.end ? "已结束" :
+                            context.attributes.mode == nil || context.attributes.mode == "课程" ?
+                            (timeline.date < context.state.start ? "即将上课" : "上课中") :
+                            (timeline.date < context.state.start ? "即将开始" : (context.attributes.mode ?? "计时")+"中")).font(.caption)
                     }.foregroundStyle(.secondary)
                     HStack{
                         VStack(alignment:.leading,spacing:4){
@@ -191,7 +194,7 @@ struct CourseLiveWidget:Widget{
                 }.padding(14)
             }.activityBackgroundTint(Color(uiColor:.secondarySystemBackground))
                 .activitySystemActionForegroundColor(.primary)
-                .widgetURL(URL(string:"nailong://occurrence/\(context.attributes.occurrenceID)"))
+                .widgetURL(URL(string:context.attributes.occurrenceID.hasPrefix("timer-") ? "nailong://home" : "nailong://occurrence/\(context.attributes.occurrenceID)"))
         }dynamicIsland:{context in
             DynamicIsland{
                 DynamicIslandExpandedRegion(.leading){
@@ -220,7 +223,7 @@ struct CourseLiveWidget:Widget{
                 CourseTimer(start:context.state.start,end:context.state.end,now:Date()).font(.caption2.monospacedDigit()).frame(maxWidth:58)
             }minimal:{
                 Image(systemName:"graduationcap.fill").foregroundStyle(Color(hex:"#91CDB4"))
-            }.widgetURL(URL(string:"nailong://occurrence/\(context.attributes.occurrenceID)"))
+            }.widgetURL(URL(string:context.attributes.occurrenceID.hasPrefix("timer-") ? "nailong://home" : "nailong://occurrence/\(context.attributes.occurrenceID)"))
                 .keylineTint(Color(hex:"#91CDB4"))
         }
     }

@@ -22,8 +22,11 @@ test -f "$app/Info.plist"
 if [ "$variant" = full ]; then
   test -f "$app/PlugIns/nailongWidgets.appex/Info.plist"
   test -f "$app/PlugIns/nailongWidgets.appex/nailongWidgets"
+  test -f "$app/PlugIns/nailongShare.appex/Info.plist"
+  test -f "$app/PlugIns/nailongShare.appex/nailongShare"
 else
   test ! -d "$app/PlugIns/nailongWidgets.appex"
+  test ! -d "$app/PlugIns/nailongShare.appex"
 fi
 file "$app/nailong"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")

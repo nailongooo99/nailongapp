@@ -55,7 +55,9 @@ final class SnapshotPersistence {
 
 @MainActor
 final class AppStore: ObservableObject {
+    static let shared = AppStore()
     @Published private(set) var data = NLData()
+    var isAppUnlocked = false
     @Published var message: String?
     @Published private(set) var storageError: String?
     @Published private(set) var widgetStatus = "尚未发布"
@@ -71,12 +73,12 @@ final class AppStore: ObservableObject {
     private var lastFingerprint: ScheduleFingerprint?
     init() { load() }
     struct ScheduleFingerprint: Equatable {
-        var terms: [Semester]; var active: UUID?; var courses: [Course]; var changes: [CourseChange]
-        var events: [PersonalEvent]; var prefs: Preferences
+        var terms: [Semester]; var active: UUID?; var courses: [Course]; var changes: [CourseChange]; var extras: [ExtraLesson]
+        var events: [PersonalEvent]; var timer: TimerSession?; var prefs: Preferences
     }
     var fingerprint: ScheduleFingerprint {
         .init(terms: data.semesters, active: data.activeSemesterID, courses: data.courses,
-              changes: data.changes, events: data.events, prefs: data.settings)
+              changes: data.changes, extras: data.extras, events: data.events, timer: data.timerSession, prefs: data.settings)
     }
     func load() {
         do {
@@ -118,6 +120,8 @@ final class AppStore: ObservableObject {
             let status = await notifications.refresh(snapshot)
             guard !Task.isCancelled else { return }
             reminderStatus = status
+            await notifications.timer(snapshot.timerSession,enabled:snapshot.settings.reminders)
+            guard !Task.isCancelled else{return}
             liveStatus = await live.reconcile(snapshot)
         }
         if snapshot.settings.calendarSync { syncCalendar(ask: false) }
@@ -188,6 +192,24 @@ final class AppStore: ObservableObject {
             } catch { report(error) }
         }
     }
+    func startTimer(_ mode: TimerMode, title: String? = nil, minutes: Int, until: Date? = nil) throws {
+        let now=Date()
+        let end=until ?? now.addingTimeInterval(Double(minutes)*60)
+        let session=TimerSession(mode:mode,title:title ?? mode.rawValue+"计时",start:now,end:end)
+        try commit { $0.timerSession=session }
+        Task {
+            await refreshTask?.value
+            guard data.timerSession?.id == session.id else{return}
+            if data.settings.liveActivities {
+                do { try await live.start(session.occurrence,preferences:data.settings);liveStatus="进行中："+session.title }
+                catch { liveStatus=error.localizedDescription }
+            }
+        }
+    }
+    func stopTimer() {
+        guard perform({$0.timerSession=nil}) else {return}
+        Task {await refreshTask?.value;await notifications.timer(nil,enabled:false);await live.endAll();liveStatus="已结束"}
+    }
     func endLive() {
         Task { await live.endAll(); liveStatus = "已结束" }
     }
@@ -203,7 +225,9 @@ final class AppStore: ObservableObject {
             d.semesters.removeAll { $0.id == id }
             d.courses.removeAll { ids.contains($0.id) }
             d.changes.removeAll { ids.contains($0.courseID) }
+            d.extras.removeAll { ids.contains($0.courseID) }
             for i in d.notes.indices where d.notes[i].courseID.map(ids.contains) == true { d.notes[i].courseID = nil }
+            for i in d.events.indices where d.events[i].courseID.map(ids.contains) == true {d.events[i].courseID=nil}
             if d.activeSemesterID == id { d.activeSemesterID = d.semesters.first?.id }
         }
     }
@@ -211,7 +235,9 @@ final class AppStore: ObservableObject {
         perform { d in
             d.courses.removeAll { $0.id == id }
             d.changes.removeAll { $0.courseID == id }
+            d.extras.removeAll { $0.courseID == id }
             for i in d.notes.indices where d.notes[i].courseID == id { d.notes[i].courseID = nil }
+            for i in d.events.indices where d.events[i].courseID == id {d.events[i].courseID=nil}
         }
     }
     func saveCourse(_ course: Course) -> Bool {
@@ -243,9 +269,11 @@ final class AppStore: ObservableObject {
                 d.semesters.removeAll { termIDs.contains($0.id) }
                 d.courses.removeAll { courseIDs.contains($0.id) }
                 d.changes.removeAll { courseIDs.contains($0.courseID) }
+                d.extras.removeAll { courseIDs.contains($0.courseID) }
                 for i in d.notes.indices where d.notes[i].courseID.map(courseIDs.contains) == true { d.notes[i].courseID = nil }
+                for i in d.events.indices where d.events[i].courseID.map(courseIDs.contains) == true {d.events[i].courseID=nil}
             }
-            d.semesters += incoming.semesters; d.courses += incoming.courses; d.changes += incoming.changes
+            d.semesters += incoming.semesters; d.courses += incoming.courses; d.changes += incoming.changes; d.extras += incoming.extras
             d.activeSemesterID = s.id
         }
     }
@@ -263,15 +291,19 @@ final class AppStore: ObservableObject {
                     current.semesters = union(current.semesters, backup.semesters)
                     current.courses = union(current.courses, backup.courses)
                     current.changes = union(current.changes, backup.changes)
+                    current.extras = union(current.extras, backup.extras)
                     current.events = union(current.events, backup.events)
                     current.folders = union(current.folders, backup.folders)
                     current.notes = union(current.notes, backup.notes)
                     if current.activeSemesterID == nil { current.activeSemesterID = backup.activeSemesterID }
                 } else {
                     let oldLock = current.settings.appLock
+                    let oldMethods = current.settings.lockMethods
                     current = backup
                     current.settings.appLock = oldLock
+                    current.settings.lockMethods = oldMethods
                     current.settings.calendarSync = false
+                    current.timerSession = nil
                 }
             }
             message = "恢复完成。恢复前的安全备份已保存到“文件”中的 nailong 文稿目录。"

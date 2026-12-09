@@ -16,7 +16,8 @@ struct SettingsView:View {
             Section("教学管理"){
                 NavigationLink{SemesterManager()}label:{Label("学期管理",systemImage:"calendar")}
                 NavigationLink{ActivePeriodSettings()}label:{Label("课表设置",systemImage:"clock")}
-                NavigationLink{ChangesList()}label:{Label("调课与停课",systemImage:"calendar.badge.clock")}
+                NavigationLink{ChangesList()}label:{Label("调课、停课与加课",systemImage:"calendar.badge.clock")}
+                NavigationLink{TimetableSettings()}label:{Label("课表主题与密度",systemImage:"paintbrush")}
             }
             Section("系统集成"){
                 NavigationLink{CalendarSettings()}label:{Label("Apple 日历同步",systemImage:"calendar.badge.checkmark")}
@@ -30,6 +31,7 @@ struct SettingsView:View {
             }
             Section("数据管理"){
                 NavigationLink{BackupSettings()}label:{Label("导入、导出与备份恢复",systemImage:"externaldrive")}
+                NavigationLink{InboxList()}label:{Label("待处理分享文件",systemImage:"tray.and.arrow.down")}
                 NavigationLink{StorageSettings()}label:{Label("存储空间",systemImage:"internaldrive")}
             }
             Section("关于"){
@@ -148,6 +150,7 @@ struct LiveSettings:View{
                     Stepper("提前 \(store.data.settings.liveLead) 分钟",value:Binding(get:{store.data.settings.liveLead},set:{v in store.updateSettings{$0.liveLead=v}}),in:1...60)
                     LabeledContent("状态",value:store.liveStatus)
                     Button("结束全部实时活动", icon: "stop.circle"){store.endLive()}
+                    Text("在主页的学习计时器中可启动课间、专注、考试和自习实时活动。").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section{
                     if #available(iOS 26.0,*){Text("当前系统支持预定下一节课程的实时活动。打开软件时安排，系统到时启动，即使 App 已进入后台。")}
@@ -187,6 +190,7 @@ struct AppearanceSettings:View{
                     Text("跟随系统").tag("system");Text("浅色").tag("light");Text("深色").tag("dark")
                 }.pickerStyle(.inline)
             }
+            Section("课表") { NavigationLink("课表主题与密度") { TimetableSettings() } }
             Section("主题颜色"){
                 HexPicker(hex:$draftHex)
                 Button("应用主题色", icon: "paintbrush"){store.updateSettings{$0.accent=draftHex}}.disabled(!NLValidate.color(draftHex))
@@ -195,27 +199,86 @@ struct AppearanceSettings:View{
         }.navigationTitle("外观设置").onAppear{draftHex=store.data.settings.accent}.storeAlert()
     }
 }
-struct PrivacySettings:View{
+
+struct PrivacySettings:View {
     @EnvironmentObject private var store:AppStore
+    @State private var methods:Set<LockMethod>=[]
+    @State private var password=""
+    @State private var confirmation=""
     @State private var busy=false
-    var body:some View{
-        Form{
-            Section("应用锁"){
-                Toggle("面容 ID / 触控 ID / 密码",isOn:Binding(get:{store.data.settings.appLock},set:setLock)).disabled(busy)
-                Text("在软件进入后台后锁定主界面。应用锁不会加密导出的文件，也不会阻止系统日历、通知、实时活动或桌面小组件显示已授权的数据。").font(.footnote).foregroundStyle(.secondary)
+    @State private var initialized=false
+    var body:some View {
+        Form {
+            Section("解锁方式 · 任意一种通过即可") {
+                ForEach([LockMethod.face,.touch,.password]) { method in
+                    Toggle(isOn:Binding(get:{methods.contains(method)},set:{v in
+                        if v {methods.insert(method)} else {methods.remove(method)}
+                    })) {
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(method.title)
+                            if method != .password && !AppAuthentication.available(method) {
+                                Text("当前设备不支持或尚未录入").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if methods.contains(.device) {
+                    Toggle("旧版系统验证",isOn:Binding(get:{methods.contains(.device)},set:{v in if !v {methods.remove(.device)}}))
+                    Text("关闭旧版方式后，不再允许通过未选中的系统锁屏密码回退解锁。").font(.caption).foregroundStyle(.secondary)
+                }
+                Text("可以任意组合三种方式；iPhone 通常只具有其中一种生物识别硬件。至少保留一个在本机可用的方式，或关闭全部方式。").font(.footnote).foregroundStyle(.secondary)
             }
-            Section("隐私"){
-                Text("核心数据仅保存在设备本地。无账号、广告、统计或网络请求；Apple 日历同步是可选系统能力。备份文件未额外加密，请妥善保存。")
-                Text("建议同时开启小组件隐私模式，并根据需要在系统设置中隐藏通知预览。")
+            if methods.contains(.password) {
+                Section(PasswordVault.exists ? "修改密码（留空保留旧密码）" : "创建独立应用密码") {
+                    SecureField("至少 6 个字符",text:$password).textContentType(.newPassword)
+                    SecureField("再次输入密码",text:$confirmation).textContentType(.newPassword)
+                    Text("独立密码不同于系统锁屏密码；验证信息保存在仅本机可用的 Keychain，不写入备份。若忘记且没有其他可用方式，无法通过本软件找回。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Button(methods.isEmpty ? "关闭应用锁" : "保存解锁方式",icon:"lock.shield"){save()}
+                    .disabled(busy)
+                if busy{ProgressView()}
+            }
+            Section("隐私") {
+                Text("进入后台后锁定主界面。应用锁不是额外的数据库加密，也不会阻止已经同步的系统日历和导出的文件。启用应用锁时，快捷指令不能在锁定状态读取或修改数据。")
+                Text("建议启用小组件隐私模式，并在系统设置中隐藏通知预览。")
             }.font(.footnote).foregroundStyle(.secondary)
-        }.navigationTitle("隐私与安全").storeAlert()
+        }.navigationTitle("隐私与安全")
+            .onAppear {
+                if !initialized{methods=Set(store.data.settings.methods);initialized=true}
+            }.storeAlert()
     }
-    func setLock(_ enabled:Bool){
+    private func save() {
+        let chosen=LockMethod.allCases.filter{methods.contains($0)}
+        let changedPassword=methods.contains(.password) && (!password.isEmpty || !PasswordVault.exists)
+        if changedPassword && (password != confirmation || password.count<6) {
+            store.report(NLFailure("两次密码必须相同，且至少 6 个字符"));return
+        }
+        if !chosen.isEmpty && !chosen.contains(where:{ $0 == .password ? changedPassword || PasswordVault.exists : AppAuthentication.available($0) }) {
+            store.report(NLFailure("请至少选择一个本机可用的解锁方式"));return
+        }
         busy=true
-        Task{
+        Task {
             defer{busy=false}
-            do{try await AppAuthentication.authorize();store.updateSettings{$0.appLock=enabled}}
-            catch{store.report(error)}
+            do {
+                // Verify a newly selected biometric when it is the only usable method.
+                if !chosen.isEmpty && !chosen.contains(.password),
+                   let usable=chosen.first(where:AppAuthentication.available) {
+                    try await AppAuthentication.authorize(usable)
+                }
+                let old=try PasswordVault.backup()
+                do {
+                    if changedPassword {try PasswordVault.set(password)}
+                    try store.commit{$0.settings.methods=chosen}
+                } catch {
+                    try? PasswordVault.restore(old)
+                    throw error
+                }
+                if !methods.contains(.password){try? PasswordVault.restore(nil)}
+                password="";confirmation=""
+                store.message="应用锁设置已保存"
+            }catch{store.report(error)}
         }
     }
 }
@@ -276,6 +339,7 @@ struct RestoreSheet:View{
     @EnvironmentObject private var store:AppStore
     @Environment(\.dismiss) private var dismiss
     let preview:BackupPreview
+    var onSuccess:(()->Void)?=nil
     @State private var merge=true
     @State private var confirm=false
     var body:some View{
@@ -285,6 +349,7 @@ struct RestoreSheet:View{
                     LabeledContent("导出时间",value:preview.file.exportedAt.formatted())
                     LabeledContent("学期",value:"\(preview.file.data.semesters.count)")
                     LabeledContent("课程",value:"\(preview.file.data.courses.count)")
+                    LabeledContent("额外加课",value:"\(preview.file.data.extras.count)")
                     LabeledContent("日程",value:"\(preview.file.data.events.count)")
                     LabeledContent("笔记",value:"\(preview.file.data.notes.count)")
                     LabeledContent("附件",value:"\(preview.file.data.notes.reduce(0){$0+$1.attachments.count})")
@@ -300,7 +365,7 @@ struct RestoreSheet:View{
                 }
                 .confirmationDialog("确认恢复？",isPresented:$confirm,titleVisibility:.visible){
                     Button("确认恢复",role:merge ? nil : .destructive){
-                        if store.restore(preview.file.data,merge:merge){dismiss()}
+                        if store.restore(preview.file.data,merge:merge){onSuccess?();dismiss()}
                     }
                 }.storeAlert()
         }
@@ -338,6 +403,8 @@ struct AboutView:View{
                 LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.0")
                 LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "1")
                 LabeledContent("最低系统",value:"iOS 16.0")
+                LabeledContent("编译 SDK",value:"iOS 27.2")
+                LabeledContent("开发者",value:"@nailong")
                 #if NAILONG_LITE
                 LabeledContent("版本类型",value:"Lite")
                 #else
@@ -354,4 +421,62 @@ struct AboutView:View{
 }
 @MainActor func openAppSettings(){
     if let url=URL(string:UIApplication.openSettingsURLString){UIApplication.shared.open(url)}
+}
+
+struct TimetableSettings: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = TimetableTheme()
+    @State private var customBackground = false
+    @State private var background = "#F4F3F8"
+    var body: some View {
+        Form {
+            Section("周课表") {
+                Picker("显示天数", selection: $draft.days) {
+                    Text("自动 · 无周末课隐藏").tag("auto")
+                    Text("固定七天").tag("seven")
+                }
+                Picker("显示密度", selection: $draft.density) {
+                    Text("自适应").tag("auto"); Text("紧凑").tag("compact"); Text("舒适").tag("comfortable")
+                }
+                Toggle("当前时间线", isOn: $draft.nowLine)
+            }
+            Section("样式") {
+                Picker("字体", selection: $draft.font) {
+                    Text("系统").tag("system"); Text("圆体").tag("rounded")
+                    Text("衬线").tag("serif"); Text("等宽").tag("monospaced")
+                }
+                Stepper("字号 \(Int(draft.fontSize))", value: $draft.fontSize, in: 8...18, step: 1)
+                Picker("课程卡片", selection: $draft.card) {
+                    Text("柔和").tag("soft"); Text("描边").tag("outline"); Text("实色").tag("solid")
+                }
+                Toggle("自定义背景", isOn: $customBackground)
+                if customBackground { HexPicker(hex:$background) }
+            }
+            Section("配色") {
+                Toggle("同名课程自动配色", isOn: $draft.automaticColors)
+                if draft.automaticColors {
+                    ForEach(draft.palette.indices, id: \.self) { i in
+                        HexPicker(hex: $draft.palette[i])
+                    }
+                    Button("添加颜色", icon:"plus") { draft.palette.append("#6F83BC") }.disabled(draft.palette.count >= 12)
+                    Button("移除末尾颜色", icon:"minus") { if draft.palette.count > 1 { draft.palette.removeLast() } }.disabled(draft.palette.count <= 1)
+                }
+                Text("关闭自动配色后使用每门课程的手动颜色。").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section {
+                Button("恢复默认主题", role:.destructive) { draft = TimetableTheme(); customBackground = false }
+            }
+        }.navigationTitle("课表主题")
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("保存", icon:"checkmark") {
+                        draft.background = customBackground ? background : "system"
+                        if store.perform({ $0.settings.theme = draft }) { dismiss() }
+                    }.disabled((customBackground && !NLValidate.color(background)) || !draft.palette.allSatisfy(NLValidate.color))
+                }
+            }
+            .onAppear { draft = store.data.settings.theme; if draft.days == "five" {draft.days="auto"}; customBackground = draft.background != "system"; if customBackground { background = draft.background } }
+            .storeAlert()
+    }
 }

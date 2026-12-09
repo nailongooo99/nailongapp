@@ -15,6 +15,7 @@ struct NotesView: View {
     @State private var create:Note?
     @State private var folders=false
     @State private var delete:Note?
+    @State private var recoveryDrafts: [Note] = []
     var notes:[Note] {
         store.data.notes.filter { n in
             if filter == .trash { guard n.deleted != nil else { return false } }
@@ -36,6 +37,20 @@ struct NotesView: View {
                         Text("全部文件夹").tag(Optional<UUID>.none)
                         ForEach(store.data.folders) { f in Text(f.name).tag(Optional(f.id)) }
                     }
+                }
+            }
+            if !recoveryDrafts.isEmpty && filter != .trash {
+                Section("未提交的安全草稿") {
+                    ForEach(recoveryDrafts) { draft in
+                        Button {
+                            create = draft
+                        } label: {
+                            Label(draft.title.isEmpty ? "无标题 · 恢复草稿" : draft.title, systemImage:"arrow.uturn.backward.circle")
+                        }.swipeActions {
+                            Button("丢弃草稿", role:.destructive) { NoteDraftVault.remove(draft.id); reloadDrafts() }
+                        }
+                    }
+                    Text("草稿尚未写入正式数据库，点击检查并保存。").font(.caption).foregroundStyle(.secondary)
                 }
             }
             if notes.isEmpty {
@@ -74,13 +89,15 @@ struct NotesView: View {
                     Button{create=Note(folderID:folder)}label:{Image(systemName:"square.and.pencil").font(.title3)}
                 }
             }
-            .sheet(item:$create){ n in NavigationStack { NoteEditor(note:n) } }
+            .sheet(item:$create,onDismiss:reloadDrafts){ n in NavigationStack { NoteEditor(note:n) } }
+            .onAppear { reloadDrafts() }
             .sheet(isPresented:$folders){NavigationStack{FolderManager()}}
             .alert("永久删除笔记？",isPresented:Binding(get:{delete != nil},set:{if !$0 {delete=nil}})) {
-                Button("永久删除", icon: "trash", role:.destructive) {if let n=delete{store.perform{$0.notes.removeAll{$0.id==n.id}}};delete=nil}
+                Button("永久删除", icon: "trash", role:.destructive) {if let n=delete{if store.perform({$0.notes.removeAll{$0.id==n.id}}) { NoteDraftVault.remove(n.id); reloadDrafts() }};delete=nil}
                 Button("取消", icon: "xmark", role:.cancel){delete=nil}
             } message:{Text("笔记和所有附件将永久删除。")}
     }
+    func reloadDrafts() { recoveryDrafts = NoteDraftVault.all() }
     func noteRow(_ n:Note)->some View {
         VStack(alignment:.leading,spacing:6) {
             HStack(spacing:5) {
@@ -164,7 +181,15 @@ struct NoteEditor:View {
     @State var note:Note
     var presented=true
     @State private var tags=""
-    @State private var preview=false
+    @State private var mode = "编辑"
+    @State private var cursor = NSRange(location:0,length:0)
+    @State private var linkedNote: Note?
+    @State private var chooseLink = false
+    @State private var showHistory = false
+    @State private var revisionToRestore: NoteRevision?
+    @State private var pendingRecovery: Note?
+    @State private var lastRevisionAt: Date?
+    @State private var savedStatus = "自动保存"
     @State private var attachmentPicker=false
     @State private var export:ExportItem?
     @State private var previewURL:URL?
@@ -183,28 +208,49 @@ struct NoteEditor:View {
                     Button {note.favorite.toggle()} label:{Image(systemName:note.favorite ? "star.fill" : "star")}
                 }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
                 Divider()
-                HStack{
-                    Button(preview ? "编辑正文" : "预览 Markdown", icon: preview ? "pencil" : "eye"){preview.toggle()}.buttonStyle(.bordered)
-                    Spacer()
-                    if !preview{
-                        Menu{
-                            Button("标题", icon: "textformat.size"){insert("\n## 标题\n")}
-                            Button("粗体", icon: "bold"){insert("**粗体文字**")}
-                            Button("斜体", icon: "italic"){insert("*斜体文字*")}
-                            Button("无序列表", icon: "list.bullet"){insert("\n- 列表项\n")}
-                            Button("待办清单", icon: "checklist"){insert("\n- [ ] 待办事项\n")}
-                            Button("代码块", icon: "chevron.left.forwardslash.chevron.right"){insert("\n```\n代码\n```\n")}
-                        }label:{Label("格式",systemImage:"textformat")}
+
+                Picker("编辑方式",selection:$mode) {
+                    Text("编辑").tag("编辑"); Text("实时预览").tag("实时预览"); Text("阅读").tag("阅读")
+                }.pickerStyle(.segmented)
+                if mode != "阅读" {
+                    ScrollView(.horizontal, showsIndicators:false) {
+                        HStack(spacing:12) {
+                            Button("粗体",icon:"bold"){format("**","**","文字")}
+                            Button("斜体",icon:"italic"){format("*","*","文字")}
+                            Button("标题",icon:"textformat.size"){format("\n## ","","标题")}
+                            Button("引用",icon:"quote.opening"){format("\n> ","","引用")}
+                            Button("待办",icon:"checklist"){format("\n- [ ] ","","待办")}
+                            Button("表格",icon:"tablecells"){insertLiteral("\n| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |\n")}
+                            Button("代码",icon:"chevron.left.forwardslash.chevron.right"){format("\n```\n","\n```\n","代码")}
+                            Button("公式",icon:"function"){format("\n$$\n","\n$$\n",#"\frac{a}{b}"#)}
+                            Button("链接笔记",icon:"link"){chooseLink=true}
+                            Button("插入图片或附件",icon:"paperclip"){attachmentPicker=true}
+                        }.buttonStyle(.bordered).font(.caption)
+                    }
+                    CursorTextEditor(text:$note.body,selection:$cursor).frame(height:mode == "实时预览" ? 230 : 340)
+                        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:10))
+                }
+                if mode != "编辑" {
+                    if mode == "实时预览" { Text("实时渲染").font(.caption).foregroundStyle(.secondary) }
+                    if note.body.isEmpty { Text("暂无正文").foregroundStyle(.secondary).frame(minHeight:100) }
+                    else {
+                        MarkdownPreview(text:note.body,attachments:note.attachments, onToggle:toggleTask,
+                            onNote:openLinked, onAttachment:openAttachment)
                     }
                 }
-                if preview {
-                    if note.body.isEmpty { Text("暂无正文").foregroundStyle(.secondary).frame(minHeight:180) }
-                    else { MarkdownPreview(text:note.body, onToggle:{index in toggleTask(index)}) }
-                }else{
-                    ZStack(alignment:.topLeading) {
-                        if note.body.isEmpty {Text("记录一些值得记住的事情…").foregroundStyle(.tertiary).padding(.top,8).padding(.leading,5).allowsHitTesting(false)}
-                        TextEditor(text:$note.body).frame(minHeight:300).scrollContentBackground(.hidden)
-                    }
+                HStack {
+                    Label(savedStatus, systemImage:error == nil ? "checkmark.icloud" : "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(error == nil ? Color.secondary : Color.red)
+                    Spacer()
+                    Button("版本历史",icon:"clock.arrow.circlepath"){if flush(){showHistory=true}}
+                }
+                let outgoing = store.data.notes.filter { $0.id != note.id && $0.deleted == nil && note.linkedNoteIDs.contains($0.id) }
+                let incoming = NoteLinks.backlinks(to:note.id,in:store.data.notes)
+                if !outgoing.isEmpty || !incoming.isEmpty {
+                    Divider()
+                    Text("双向链接").font(.headline)
+                    ForEach(outgoing) { n in Button("链接到 · "+(n.title.isEmpty ? "无标题" : n.title),icon:"arrow.up.right"){openLinked(n.id)} }
+                    ForEach(incoming) { n in Button("反向链接 · "+(n.title.isEmpty ? "无标题" : n.title),icon:"arrow.down.left"){openLinked(n.id)} }
                 }
                 Divider()
                 Picker("文件夹",selection:$note.folderID) {
@@ -231,6 +277,7 @@ struct NoteEditor:View {
                         Spacer()
                         Menu{
                             Button("预览", icon: "eye"){showAttachment(a)}
+                            Button("插入正文",icon:"paperclip"){insertAttachment(a)}
                             Button("导出", icon: "square.and.arrow.up"){export=ExportItem(name:FileAccess.safeName(a.name),type:UTType(filenameExtension:(a.name as NSString).pathExtension) ?? .data,data:a.data)}
                             Button("移除", icon: "minus.circle", role:.destructive){note.attachments.removeAll{$0.id==a.id}}
                         }label:{Image(systemName:"ellipsis.circle")}
@@ -241,10 +288,16 @@ struct NoteEditor:View {
         }.navigationTitle("笔记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar{
-                if presented {ToolbarItem(placement:.cancellationAction){Button("关闭", icon: "xmark"){if flush(){dismiss()}}}}
+                if presented {ToolbarItem(placement:.cancellationAction){Button("关闭", icon: "xmark"){if flush(){dismiss()}else if (try? NoteDraftVault.save(normalizedDraft())) != nil {dismiss()}}}}
                 ToolbarItem(placement:.navigationBarTrailing){
                     Menu{
                         Button("保存", icon: "checkmark"){_ = flush()}
+                        Button("创建历史版本",icon:"clock.badge.plus"){checkpoint()}
+                        Button("版本历史",icon:"clock.arrow.circlepath"){if flush(){showHistory=true}}
+                        Button("导出安全草稿 JSON",icon:"square.and.arrow.up") {
+                            do { export=ExportItem(name:"nailong-note-draft.json",type:.json,data:try NLJSON.encode(normalizedDraft())) }
+                            catch { self.error=error.localizedDescription }
+                        }
                         Button("导出 Markdown", icon: "doc.plaintext"){exportNote(.plainText,suffix:"md")}
                         Button("导出 TXT", icon: "doc.text"){exportNote(.plainText,suffix:"txt")}
                         Button("导出 PDF", icon: "doc.richtext"){exportNote(.pdf,suffix:"pdf")}
@@ -252,7 +305,15 @@ struct NoteEditor:View {
                 }
             }
             .onAppear{
-                if !initialized{tags=note.tags.joined(separator:", ");saved=store.data.notes.first{$0.id==note.id};initialized=true}
+                if !initialized {
+                    tags=note.tags.joined(separator:", ")
+                    saved=store.data.notes.first{$0.id==note.id}
+                    if let draft=NoteDraftVault.all().first(where:{$0.id==note.id}), draft != note, draft != saved {
+                        pendingRecovery=draft
+                    }
+                    initialized=true
+                    cursor=NSRange(location:(note.body as NSString).length,length:0)
+                }
             }
             .onChange(of:note){_ in queueSave()}
             .onChange(of:tags){_ in queueSave()}
@@ -266,45 +327,164 @@ struct NoteEditor:View {
                         list.append(Attachment(name:url.lastPathComponent,data:data))
                     }
                     note.attachments += list
+                    for a in list { insertAttachment(a) }
                 }catch{self.error=error.localizedDescription}
             }
             .sheet(item:$export){item in ExportSheet(item:item)}
+            .sheet(item:$linkedNote) { n in NavigationStack { NoteEditor(note:n) } }
+            .sheet(isPresented:$chooseLink) {
+                NavigationStack {
+                    List(store.data.notes.filter{$0.id != note.id && $0.deleted == nil}) { n in
+                        Button(n.title.isEmpty ? "无标题" : n.title) {
+                            insertLiteral("[\(NoteLinks.label(n.title.isEmpty ? "无标题" : n.title))](nailong-note://\(n.id.uuidString))")
+                            chooseLink=false
+                        }
+                    }.navigationTitle("选择关联笔记").toolbar {
+                        ToolbarItem(placement:.cancellationAction){Button("取消"){chooseLink=false}}
+                    }
+                }
+            }
+            .sheet(isPresented:$showHistory) {
+                NavigationStack {
+                    List {
+                        if note.history.isEmpty { Text("还没有历史版本").foregroundStyle(.secondary) }
+                        ForEach(note.history.reversed()) { revision in
+                            Button {
+                                revisionToRestore=revision
+                            } label: {
+                                VStack(alignment:.leading,spacing:5) {
+                                    Text(revision.title.isEmpty ? "无标题" : revision.title).font(.headline)
+                                    Text(revision.date.formatted()).font(.caption)
+                                    Text(revision.body).font(.caption).lineLimit(3)
+                                }
+                            }
+                        }
+                        Text("保留最近 30 个标题、正文与标签版本。附件本体不重复保存；已移除的附件无法通过历史找回。").font(.footnote).foregroundStyle(.secondary)
+                    }.navigationTitle("版本历史").toolbar {
+                        ToolbarItem(placement:.cancellationAction){Button("关闭"){showHistory=false}}
+                    }.confirmationDialog("恢复此版本？当前内容将先保存为版本。",isPresented:Binding(get:{revisionToRestore != nil},set:{if !$0{revisionToRestore=nil}})) {
+                        Button("恢复版本",role:.destructive) {
+                            if let rev=revisionToRestore { restoreRevision(rev) }
+                            revisionToRestore=nil;showHistory=false
+                        }
+                    }
+                }
+            }
+            .alert("发现未提交的草稿",isPresented:Binding(get:{pendingRecovery != nil},set:{if !$0{pendingRecovery=nil}})) {
+                Button("恢复草稿") { if let draft=pendingRecovery { note=draft;tags=draft.tags.joined(separator:", ");queueSave() };pendingRecovery=nil }
+                Button("保留数据库版本",role:.destructive) { NoteDraftVault.remove(note.id);pendingRecovery=nil }
+            } message:{Text("上次编辑可能未成功保存。请选择是否恢复本地安全草稿。")}
+            .interactiveDismissDisabled(error != nil)
             .quickLookPreview($previewURL)
             .storeAlert()
     }
-    func insert(_ snippet:String){note.body += snippet}
+    func format(_ prefix:String,_ suffix:String="",_ placeholder:String="") {
+        let result=NoteFormatting.insert(note.body,range:cursor,prefix:prefix,suffix:suffix,placeholder:placeholder)
+        note.body=result.text;cursor=result.range
+        if suffix.isEmpty && placeholder.isEmpty { cursor=NSRange(location:result.range.location+result.range.length,length:0) }
+    }
+    func insertLiteral(_ value:String) {
+        let source=note.body as NSString
+        let start=min(max(0,cursor.location),source.length)
+        let range=NSRange(location:start,length:min(max(0,cursor.length),source.length-start))
+        note.body=source.replacingCharacters(in:range,with:value)
+        cursor=NSRange(location:start+(value as NSString).length,length:0)
+    }
+    func insertAttachment(_ a:Attachment) {
+        let image = UTType(filenameExtension:(a.name as NSString).pathExtension)?.conforms(to:.image) == true
+        let label=NoteLinks.label(a.name)
+        insertLiteral("\n"+(image ? "!" : "")+"[\(label)](nailong-attachment://\(a.id.uuidString))\n")
+    }
+    func openAttachment(_ id:UUID) {
+        if let a=note.attachments.first(where:{$0.id==id}) { showAttachment(a) }
+        else { error="找不到附件，可能已经移除。" }
+    }
+    func openLinked(_ id:UUID) {
+        guard id != note.id else { return }
+        guard flush() else { return }
+        if let n=store.data.notes.first(where:{$0.id==id && $0.deleted==nil}) { linkedNote=n }
+        else { error="关联笔记不存在或已移入回收站。" }
+    }
+    @discardableResult func checkpoint()->Bool {
+        guard flush() else { return false }
+        var all=note.history
+        all.append(NoteRevision(saved ?? note))
+        note.history=Array(all.suffix(30))
+        lastRevisionAt=Date()
+        return flush()
+    }
+    func restoreRevision(_ revision:NoteRevision) {
+        guard checkpoint() else{return}
+        note.title=revision.title;note.body=revision.body;tags=revision.tags.joined(separator:", ")
+        cursor=NSRange(location:(note.body as NSString).length,length:0)
+        _=flush()
+    }
     func toggleTask(_ index:Int){
         var lines=note.body.components(separatedBy:"\n")
         guard lines.indices.contains(index) else{return}
-        if lines[index].hasPrefix("- [ ] "){lines[index]=lines[index].replacingOccurrences(of:"- [ ] ",with:"- [x] ",range:lines[index].startIndex..<lines[index].index(lines[index].startIndex,offsetBy:6))}
-        else if lines[index].hasPrefix("- [x] "){lines[index]=lines[index].replacingOccurrences(of:"- [x] ",with:"- [ ] ",range:lines[index].startIndex..<lines[index].index(lines[index].startIndex,offsetBy:6))}
+        if let range=lines[index].range(of:#"^\s*- \[ \] "#,options:.regularExpression) {
+            let prefix=String(lines[index][range]);lines[index].replaceSubrange(range,with:prefix.replacingOccurrences(of:"[ ]",with:"[x]"))
+        } else if let range=lines[index].range(of:#"^\s*- \[[xX]\] "#,options:.regularExpression) {
+            let prefix=String(lines[index][range]);lines[index].replaceSubrange(range,with:prefix.replacingOccurrences(of:"[x]",with:"[ ]").replacingOccurrences(of:"[X]",with:"[ ]"))
+        }
         note.body=lines.joined(separator:"\n")
     }
-    func queueSave(){
-        guard initialized else{return}
-        saveTask?.cancel()
-        saveTask=Task{@MainActor in
-            do{try await Task.sleep(nanoseconds:450_000_000);if !Task.isCancelled{_ = flush()}}
-            catch{}
-        }
-    }
-    @discardableResult func flush()->Bool{
-        guard initialized else{return true}
+    func normalizedDraft() -> Note {
         var draft=note
         var seen=Set<String>()
         draft.tags=tags.components(separatedBy:CharacterSet(charactersIn:",，;；"))
             .map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty && seen.insert($0).inserted}
+        return draft
+    }
+    func queueSave(){
+        guard initialized, pendingRecovery == nil else{return}
+        var draft=normalizedDraft()
+        draft.modified=Date()
+        do { try NoteDraftVault.save(draft);savedStatus="安全草稿已写入 · 保存中" }
+        catch {self.error="安全草稿写入失败：\(error.localizedDescription)";savedStatus="保存保护失败"}
+        saveTask?.cancel()
+        saveTask=Task{@MainActor in
+            do{try await Task.sleep(nanoseconds:550_000_000);if !Task.isCancelled{_ = flush()}}
+            catch{}
+        }
+    }
+    @discardableResult func flush()->Bool{
+        guard initialized, pendingRecovery == nil else{return pendingRecovery == nil}
+        var draft=normalizedDraft()
         if let saved{
             var comparison=draft;comparison.modified=saved.modified
-            if comparison==saved {return true}
-        }else if draft.title.isEmpty && draft.body.isEmpty && draft.attachments.isEmpty && draft.tags.isEmpty && !draft.favorite && !draft.pinned{return true}
+            if comparison==saved {NoteDraftVault.remove(draft.id);savedStatus="已保存";return true}
+            if let current=store.data.notes.first(where:{$0.id==draft.id}), current != saved {
+                draft.modified=Date()
+                try? NoteDraftVault.save(draft)
+                error="该笔记在其他编辑器中已修改；为保护数据，当前草稿已保留，请关闭后检查恢复草稿。"
+                savedStatus="存在版本冲突"
+                return false
+            }
+            if (saved.title != draft.title || saved.body != draft.body || saved.tags != draft.tags),
+               lastRevisionAt.map({Date().timeIntervalSince($0) >= 300}) ?? true {
+                var history=draft.history
+                history.append(NoteRevision(saved))
+                draft.history=Array(history.suffix(30))
+            }
+        } else if draft.title.isEmpty && draft.body.isEmpty && draft.attachments.isEmpty && draft.tags.isEmpty && !draft.favorite && !draft.pinned {
+            NoteDraftVault.remove(draft.id);return true
+        }
         draft.modified=Date()
-        do{
+        do {
+            try NoteDraftVault.save(draft)
             try store.commit{d in
                 if let i=d.notes.firstIndex(where:{$0.id==draft.id}){d.notes[i]=draft}else{d.notes.append(draft)}
             }
-            saved=draft;error=nil;return true
-        }catch{self.error=error.localizedDescription;return false}
+            if draft.history != (saved?.history ?? []) {lastRevisionAt=Date()}
+            saved=draft;if note.history != draft.history {note.history=draft.history}
+            NoteDraftVault.remove(draft.id)
+            error=nil;savedStatus="已保存";return true
+        } catch {
+            self.error="保存失败，未覆盖正式数据：\(error.localizedDescription)"
+            savedStatus="保存失败 · 请重试或导出草稿"
+            return false
+        }
     }
     func showAttachment(_ a:Attachment){
         do{
@@ -322,32 +502,5 @@ struct NoteEditor:View {
         else if suffix=="md"{data=Data(("# "+(n.title.isEmpty ? "无标题" : n.title)+"\n\n"+n.body).utf8)}
         else{data=Data(ExportService.plain(n).utf8)}
         export=ExportItem(name:FileAccess.safeName(n.title.isEmpty ? "无标题" : n.title)+"."+suffix,type:type,data:data)
-    }
-}
-struct MarkdownPreview:View {
-    let text:String
-    var onToggle:(Int)->Void
-    var lines:[String]{text.components(separatedBy:"\n")}
-    var body:some View {
-        VStack(alignment:.leading,spacing:9){
-            ForEach(Array(lines.enumerated()),id:\.offset){i,line in
-                if line.hasPrefix("- [ ] ") || line.hasPrefix("- [x] "){
-                    Button{onToggle(i)}label:{
-                        HStack(alignment:.top){Image(systemName:line.hasPrefix("- [x] ") ? "checkmark.circle.fill" : "circle").foregroundStyle(Color.accentColor);Text(String(line.dropFirst(6))).strikethrough(line.hasPrefix("- [x] ")).foregroundStyle(.primary)}
-                    }.buttonStyle(.plain)
-                }else if line.hasPrefix("### "){Text(String(line.dropFirst(4))).font(.headline)}
-                else if line.hasPrefix("## "){Text(String(line.dropFirst(3))).font(.title3.bold())}
-                else if line.hasPrefix("# "){Text(String(line.dropFirst(2))).font(.title2.bold())}
-                else if line.hasPrefix("- "){HStack(alignment:.top){Text("•");inline(String(line.dropFirst(2)))}}
-                else if line.hasPrefix("```"){Text(line).font(.caption.monospaced()).foregroundStyle(.secondary)}
-                else{inline(line.isEmpty ? " " : line)}
-            }
-        }.frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
-    }
-    func inline(_ s:String)->Text{
-        // Inline Markdown only; links are rendered as text, never fetched automatically.
-        var attr=(try? AttributedString(markdown:s,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
-        attr.link = nil
-        return Text(attr)
     }
 }

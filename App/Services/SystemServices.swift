@@ -8,6 +8,17 @@ import LocalAuthentication
 final class NotificationService {
     private let center = UNUserNotificationCenter.current()
     private let prefix = "nailong.reminder."
+    func timer(_ session: TimerSession?,enabled: Bool) async {
+        let id="nailong.timer.completed"
+        center.removePendingNotificationRequests(withIdentifiers:[id])
+        guard enabled,let session,session.end>Date() else{return}
+        let content=UNMutableNotificationContent()
+        content.title="nailong · 计时结束"
+        content.body="你的计时已完成。"
+        content.sound = .default
+        try? await center.add(UNNotificationRequest(identifier:id,content:content,
+            trigger:UNTimeIntervalNotificationTrigger(timeInterval:max(1,session.end.timeIntervalSinceNow),repeats:false)))
+    }
     func request() async throws -> Bool { try await center.requestAuthorization(options: [.alert, .sound, .badge]) }
     func refresh(_ data: NLData) async -> String {
         let settings = await center.notificationSettings()
@@ -28,8 +39,9 @@ final class NotificationService {
                 if Task.isCancelled { break }
                 let triggerDate = item.start.addingTimeInterval(-Double(data.settings.reminderMinutes * 60))
                 let content = UNMutableNotificationContent()
-                content.title = item.title
-                content.body = "\(item.start.formatted(date: .omitted, time: .shortened)) 开始" + (item.location.isEmpty ? "" : " · \(item.location)")
+                let privacy=data.settings.appLock || data.settings.widgetPrivate
+                content.title = privacy ? "nailong · 日程提醒" : item.title
+                content.body = "\(item.start.formatted(date: .omitted, time: .shortened)) 开始" + (privacy || item.location.isEmpty ? "" : " · \(item.location)")
                 content.sound = .default
                 content.threadIdentifier = "nailong.schedule"
                 content.userInfo = ["occurrence": item.id]
@@ -166,17 +178,20 @@ final class LiveService {
         let now = Date()
         guard item.end > now, item.end.timeIntervalSince(scheduled ? max(now,item.start.addingTimeInterval(-Double(preferences.liveLead * 60))) : now) <= 8 * 3600
         else { throw NLFailure("课程已结束，或超出单次实时活动 8 小时范围") }
-        let attrs = CourseActivityAttributes(occurrenceID: item.id, title: item.title, location: item.location)
+        let mode = item.courseID != nil ? "课程" : item.kind ?? "事项"
+        let privacy = preferences.widgetPrivate || preferences.appLock
+        let attrs = CourseActivityAttributes(occurrenceID:item.id,title:privacy ? mode : item.title,
+            location:privacy ? "" : item.location,mode:mode)
         let state = CourseActivityAttributes.ContentState(start: item.start, end: item.end)
         // Only one course activity at a time; replacing it avoids an unbounded queue.
         for activity in Activity<CourseActivityAttributes>.activities {
-            if activity.attributes.occurrenceID == item.id, activity.attributes.title == item.title,
-               activity.attributes.location == item.location, activity.contentState == state { return }
+            if activity.attributes.occurrenceID == item.id, activity.attributes.title == attrs.title,
+               activity.attributes.location == attrs.location, activity.contentState == state { return }
         }
         await endAll()
         if #available(iOS 26.0, *), scheduled, item.start.addingTimeInterval(-Double(preferences.liveLead * 60)) > now {
             let trigger = item.start.addingTimeInterval(-Double(preferences.liveLead * 60))
-            let alert = AlertConfiguration(title: "即将上课", body: "查看课程与倒计时", sound: .default)
+            let alert = AlertConfiguration(title: "即将开始", body: "查看实时活动与倒计时", sound: .default)
             _ = try Activity<CourseActivityAttributes>.request(attributes: attrs,
                 content: ActivityContent(state: state, staleDate: item.end), pushType: nil,
                 style: .standard, alertConfiguration: alert, start: trigger)
@@ -206,15 +221,26 @@ final class LiveService {
         if !d.settings.liveActivities { await endAll(); return "未启用" }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return "系统实时活动已关闭" }
         let now = Date()
-        let items = ScheduleEngine.occurrences(d, from: now, to: SchoolClock.add(2, now), includePersonal: false)
+        let items = ScheduleEngine.occurrences(d, from: now, to: SchoolClock.add(2, now))
+        let session = d.timerSession.flatMap { $0.end > now ? $0.occurrence : nil }
+        let valid = items + (session.map { [$0] } ?? [])
+        var hasManualActivity=false
         for a in Activity<CourseActivityAttributes>.activities {
-            if !items.contains(where: { $0.id == a.attributes.occurrenceID && $0.end > now && $0.title == a.attributes.title &&
-                $0.location == a.attributes.location && $0.start == a.contentState.start && $0.end == a.contentState.end }) {
+            let matches = valid.contains { item in
+                let mode=item.courseID != nil ? "课程" : item.kind ?? "事项"
+                let privacy=d.settings.widgetPrivate || d.settings.appLock
+                return item.id == a.attributes.occurrenceID && item.end > now &&
+                    (privacy ? mode : item.title) == a.attributes.title &&
+                    (privacy ? "" : item.location) == a.attributes.location &&
+                    item.start == a.contentState.start && item.end == a.contentState.end
+            }
+            if !matches {
                 if #available(iOS 16.2, *) { await a.end(nil, dismissalPolicy: .immediate) }
                 else { await a.end(using: nil, dismissalPolicy: .immediate) }
-            }
+            } else if a.attributes.mode != nil && a.attributes.mode != "课程" {hasManualActivity=true}
         }
-        guard d.settings.autoLive, let next = items.first(where: { $0.end > now }) else { return "已启用（可在主页启动）" }
+        if session != nil || hasManualActivity { return "手动计时中（可在主页结束）" }
+        guard d.settings.autoLive, let next = items.first(where: { $0.courseID != nil && $0.end > now }) else { return "已启用（可在主页启动）" }
         guard !Task.isCancelled else { return "已取消" }
         // Scheduling is only requested while the app is active; iOS decides actual delivery.
         let trigger = next.start.addingTimeInterval(-Double(d.settings.liveLead * 60))
@@ -226,18 +252,5 @@ final class LiveService {
             return "iOS 16–18：到时通知，打开 App 自动启动"
         } catch { return error.localizedDescription }
         #endif
-    }
-}
-enum AppAuthentication {
-    static func authorize() async throws {
-        let ctx = LAContext()
-        var error: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            if let error { throw error }
-            throw NLFailure("此设备尚未设置面容 ID、触控 ID 或锁屏密码")
-        }
-        guard try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁 nailong 的个人数据") else {
-            throw NLFailure("验证未通过")
-        }
     }
 }

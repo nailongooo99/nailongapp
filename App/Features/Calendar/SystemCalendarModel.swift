@@ -215,6 +215,12 @@ final class SystemCalendarModel: ObservableObject {
         reload()
     }
 
+    func setAllHidden(_ isHidden: Bool) {
+        hidden = isHidden ? Set(calendars.map(\.calendarIdentifier)) : []
+        UserDefaults.standard.set(Array(hidden), forKey: hiddenKey)
+        reload()
+    }
+
     // MARK: Reading
 
     func setRange(_ start: Date, _ end: Date) {

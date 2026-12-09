@@ -5,6 +5,7 @@ struct HomeView: View {
     @State private var edit: HomeEdit?
     @State private var selected: Occurrence?
     @State private var systemSelected: SystemEvent?
+    @State private var showTimer=false
     @ObservedObject private var systemCalendar = SystemCalendarModel.shared
     enum HomeEdit: String, Identifiable {
         case semester, course, event, note
@@ -91,6 +92,7 @@ struct HomeView: View {
                             }
                         }
                     }
+                    TimerPanel(now:now,onCreate:{showTimer=true})
                     if systemCalendar.access == .granted { systemCard(now) }
                     HStack(spacing: 10) {
                         quick("添加课程", "graduationcap") { edit = store.data.activeSemester == nil ? .semester : .course }
@@ -124,6 +126,7 @@ struct HomeView: View {
                 }
             }
         }
+        .sheet(isPresented:$showTimer){NavigationStack{TimerEditor()}}
         .sheet(item: $selected) { item in NavigationStack { OccurrenceDetail(item:item) } }
         .sheet(item: $systemSelected) { item in NavigationStack { SystemEventDetail(event: item) } }
         .onAppear { systemCalendar.refreshAccess() }

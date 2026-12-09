@@ -49,11 +49,12 @@ enum ExportService {
         rows.append("END:VCALENDAR")
         return Data((rows.map(fold).joined(separator:"\r\n")+"\r\n").utf8)
     }
-    static func weekImage(term:Semester,days:[Date],items:[Occurrence]) throws -> Data {
+    static func weekImage(term:Semester,days:[Date],items:[Occurrence],theme:TimetableTheme = TimetableTheme()) throws -> Data {
         let view=VStack(alignment:.leading,spacing:12) {
             Text("nailong · \(term.name)").font(.title2.bold())
             Text("周课表  \(days.first.map(SchoolClock.day) ?? "")").font(.subheadline).foregroundStyle(.secondary)
-            WeekGrid(term:term,dates:days,items:items)
+            WeekGrid(term:term,dates:days,items:items,theme:theme)
+                .background(theme.background == "system" ? Color.white : Color(hex:theme.background))
         }.padding(24).background(Color.white).environment(\.colorScheme,.light)
         let renderer=ImageRenderer(content:view)
         renderer.scale=2

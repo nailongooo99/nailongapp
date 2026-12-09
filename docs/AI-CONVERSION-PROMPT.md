@@ -26,3 +26,8 @@
 nailong → 课程 → 左上角菜单 → 导入 JSON 课表 → 选择文件，或将 AI 生成的 JSON 直接粘贴到文本框并点击“验证并预览” → 检查学期、课程数量及冲突 → 确认导入。
 
 默认新建学期。如勾选替换同名且起止日期一致的学期，旧课程及调整会被替换，笔记保留但关联会解除。请先导出完整备份。
+
+
+### 独立加课补充规则
+
+如果是移动原有课次，用 `changes`；如果保留原有课次并另外增加一堂课，用 `extraLessons`，不得虚构 originalDate。额外加课没有对应普通课程时，先在 `courses` 建立 `extraOnly: true` 且 `weeks: []` 的课程记录，再在 `extraLessons` 指定日期和节次。参考 `course-template-with-extras.json`。

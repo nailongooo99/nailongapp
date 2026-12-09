@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct CoursesView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var date = Date()
     @State private var mode = "周课表"
     @State private var selection: Occurrence?
@@ -13,8 +14,9 @@ struct CoursesView: View {
     @State private var pendingDelete: UUID?
     @State private var eventDelete: UUID?
     @State private var confirmDelete = false
+    @State private var quickSheet: CourseQuickSheet?
     enum CourseSheet: String, Identifiable {
-        case course, term, event, changes, importSchedule
+        case course, term, event, changes, importSchedule, theme, standalone
         var id: String { rawValue }
     }
 
@@ -44,6 +46,7 @@ struct CoursesView: View {
             NavigationStack { sheetContent(e) }
         }
         .sheet(item: $selection) { item in NavigationStack { OccurrenceDetail(item: item) } }
+        .sheet(item: $quickSheet) { item in NavigationStack { CourseQuickEditor(request: item) } }
         .sheet(item: $export) { item in ExportSheet(item: item) }
         .onAppear { alignToSemester() }
         .onChange(of: store.data.activeSemesterID) { _ in alignToSemester() }
@@ -65,13 +68,15 @@ struct CoursesView: View {
                     Button("导出 CSV", icon: "tablecells") { exportSchedule(.commaSeparatedText) }
                     Button("分享本周课表图片", icon: "photo") { exportSchedule(.png) }
                     Divider()
-                    Button("调课与停课记录", icon: "calendar.badge.clock") { edit = .changes }
+                    Button("调课、停课与额外加课", icon: "calendar.badge.clock") { edit = .changes }
+                    Button("课表主题与密度", icon: "paintbrush") { edit = .theme }
                 }
             } label: { Image(systemName: "ellipsis.circle").font(.title3) }
         }
         ToolbarItem(placement: .navigationBarTrailing) {
             Menu {
                 Button("添加课程", icon: "graduationcap") { edit = store.data.activeSemester == nil ? .term : .course }
+                Button("新建一次性加课",icon:"calendar.badge.plus"){edit = store.data.activeSemester == nil ? .term : .standalone}
                 Button("添加学习事项", icon: "checklist") { edit = .event }
                 Button("新建学期", icon: "plus.rectangle.on.folder") { edit = .term }
             } label: { Image(systemName: "plus.circle").font(.title3) }
@@ -94,6 +99,10 @@ struct CoursesView: View {
             EventEditor(event: PersonalEvent(start: start, end: start.addingTimeInterval(3600)))
         case .changes:
             ChangesList()
+        case .theme:
+            TimetableSettings()
+        case .standalone:
+            if let s=store.data.activeSemester {StandaloneLessonEditor(term:s)}
         case .importSchedule:
             ScheduleImportView(onImported: didImport)
         }
@@ -197,19 +206,37 @@ struct CoursesView: View {
 
     private var weekView: some View {
         let monday = SchoolClock.monday(date)
-        let dates = (0..<7).map { SchoolClock.add($0, monday) }
         let items = ScheduleEngine.occurrences(store.data, from: monday, to: SchoolClock.add(7, monday))
         let courseItems = items.filter { $0.courseID != nil }
+        let dates = ScheduleEngine.visibleDays(monday: monday, items: courseItems, theme: store.data.settings.theme)
+        let allDates = (0..<7).map { SchoolClock.add($0, monday) }
         return ScrollView {
             VStack(spacing: 14) {
                 if let s = store.data.activeSemester {
+                    if store.data.settings.theme.nowLine {
+                        TimelineView(.periodic(from:.now,by:30)){context in
+                            let now=context.date
+                            if dates.contains(where:{SchoolClock.calendar.isDate($0,inSameDayAs:now)}) {
+                                let p=s.periods.first{p in
+                                    guard let start=SchoolClock.at(now,p.start),let end=SchoolClock.at(now,p.end) else{return false}
+                                    return start<=now && now<end
+                                }
+                                let label=p.map{"第 \($0.number) 节"} ?? "非上课节次 / 课间"
+                                HStack{
+                                    Label("当前 \(NLFormat.time(now)) · \(label)",systemImage:"clock")
+                                    Spacer()
+                                    Image(systemName:"arrow.left.and.right").accessibilityLabel("左右滑动切换教学周")
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     weekGridCard(s, dates: dates, items: courseItems)
                     if courseItems.isEmpty { emptyWeekHint(s, monday: monday) }
                     weekConflicts(s, monday: monday)
                 } else {
                     noSemesterCard
                 }
-                weekList(dates: dates, items: items)
+                weekList(dates: allDates, items: items)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 24)
@@ -217,14 +244,23 @@ struct CoursesView: View {
     }
 
     private func weekGridCard(_ s: Semester, dates: [Date], items: [Occurrence]) -> some View {
-        GeometryReader { geo in
+        var theme = store.data.settings.theme
+        if verticalSizeClass == .compact && theme.density == "auto" {theme.density="compact"}
+        let metrics = WeekGridMetrics(periods: s.periods, items: items, theme: theme)
+        return GeometryReader { geo in
             WeekGrid(term: s, dates: dates, items: items,
-                     columnWidth: WeekGridMetrics.columnWidth(total: geo.size.width - 8),
-                     onSelect: { selection = $0 })
+                     columnWidth: WeekGridMetrics.columnWidth(total: geo.size.width - 2, days: dates.count),
+                     onSelect: { selection = $0 }, theme: theme, showCurrentTime: theme.nowLine,
+                     onAction: { item, action in quickSheet = CourseQuickSheet(item: item, action: action) })
         }
-        .frame(height: WeekGridMetrics.totalHeight(periods: s.periods.count))
+        .frame(height: metrics.totalHeight)
         .padding(.horizontal, 4)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(theme.background == "system" ? Color(uiColor: .secondarySystemGroupedBackground) : Color(hex: theme.background),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { value in
+            let x = value.translation.width, y = value.translation.height
+            if abs(x) > 55 && abs(x) > abs(y) * 1.6 { shift(x < 0 ? 1 : -1) }
+        })
     }
 
     @ViewBuilder
@@ -370,10 +406,10 @@ struct CoursesView: View {
                             CourseEditor(course: c, semester: s)
                         } label: {
                             HStack {
-                                RoundedRectangle(cornerRadius: 3).fill(Color(hex: c.color)).frame(width: 4, height: 35)
+                                RoundedRectangle(cornerRadius: 3).fill(Color(hex:store.data.settings.theme.automaticColors ? ScheduleEngine.courseColor(c.name,palette:store.data.settings.theme.palette) : c.color)).frame(width: 4, height: 35)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(c.name).font(.headline)
-                                    Text("\(NLFormat.weekdays[c.weekday - 1]) 第 \(c.startPeriod)–\(c.endPeriod) 节 · \(c.location)")
+                                    Text(c.extraOnly == true ? "仅额外加课 · "+c.location : "\(NLFormat.weekdays[c.weekday - 1]) 第 \(c.startPeriod)–\(c.endPeriod) 节 · \(c.location)")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -439,9 +475,9 @@ struct CoursesView: View {
                 export = ExportItem(name: "nailong-课程.csv", type: .commaSeparatedText, data: ExportService.csv(data, term))
             } else if type == .png {
                 let start = SchoolClock.monday(date)
-                let days = (0..<7).map { SchoolClock.add($0, start) }
                 let items = ScheduleEngine.occurrences(data, from: start, to: SchoolClock.add(7, start), includePersonal: false)
-                export = ExportItem(name: "nailong-周课表.png", type: .png, data: try ExportService.weekImage(term: term, days: days, items: items))
+                let days = ScheduleEngine.visibleDays(monday: start, items: items, theme: data.settings.theme)
+                export = ExportItem(name: "nailong-周课表.png", type: .png, data: try ExportService.weekImage(term: term, days: days, items: items, theme: data.settings.theme))
             } else {
                 export = ExportItem(name: "nailong-课表.ics", type: type, data: ExportService.ics(data, term))
             }
@@ -449,259 +485,212 @@ struct CoursesView: View {
     }
 }
 
-// MARK: - Week grid
-// Keep view builders small: geometry is computed outside ViewBuilders. The same grid is
-// used by the PNG exporter, which is why it has a fixed default column width.
 
-private enum WeekGridMetrics {
-    static let cell: CGFloat = 54
+// MARK: - Adaptive week grid
+private struct WeekGridMetrics {
     static let spacing: CGFloat = 2
     static let headerHeight: CGFloat = 40
     static let axisWidth: CGFloat = 32
-    static var stride: CGFloat { cell + spacing }
-
-    static func columnWidth(total: CGFloat) -> CGFloat {
-        let usable = total - axisWidth - spacing * 7
-        return max(36, floor(usable / 7))
+    let heights: [CGFloat]
+    init(periods: [Period], items: [Occurrence], theme: TimetableTheme) {
+        let count = max(1, items.count)
+        heights = periods.map { p in
+            let hits = items.filter { ($0.firstPeriod ?? 1) <= p.number && ($0.lastPeriod ?? 1) >= p.number }
+            switch theme.density {
+            case "compact": return 43
+            case "comfortable": return 72
+            default:
+                let base: CGFloat = count > 24 ? 42 : count > 14 ? 50 : 58
+                return min(76, max(38, base + (hits.isEmpty ? -12 : 0) + (hits.contains { $0.firstPeriod == $0.lastPeriod } ? 8 : 0)))
+            }
+        }
     }
-    static func totalHeight(periods: Int) -> CGFloat {
-        headerHeight + CGFloat(periods) * stride + 16
+    static func columnWidth(total: CGFloat, days: Int) -> CGFloat {
+        let n = CGFloat(max(1, days))
+        return max(24, floor((total - axisWidth - spacing * n) / n))
+    }
+    func y(_ number: Int) -> CGFloat {
+        heights.prefix(max(0, number - 1)).reduce(0, +) + CGFloat(max(0, number - 1)) * Self.spacing
+    }
+    var gridHeight: CGFloat { heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * Self.spacing }
+    var totalHeight: CGFloat { Self.headerHeight + Self.spacing + gridHeight + 16 }
+    func span(_ first: Int, _ last: Int) -> CGFloat {
+        guard first >= 1, last >= first, last <= heights.count else { return 0 }
+        return y(last) + heights[last - 1] - y(first)
+    }
+    func position(_ date: Date, periods: [Period], day: Date) -> CGFloat? {
+        guard SchoolClock.calendar.isDate(date, inSameDayAs: day), let first = periods.first,
+              let last = periods.last, let start = SchoolClock.at(day, first.start),
+              let end = SchoolClock.at(day, last.end), date >= start, date <= end else { return nil }
+        for p in periods {
+            guard let a = SchoolClock.at(day, p.start), let b = SchoolClock.at(day, p.end) else { continue }
+            if date < a { return max(0, y(p.number) - Self.spacing / 2) }
+            if date <= b {
+                return y(p.number) + heights[p.number - 1] * CGFloat(date.timeIntervalSince(a) / max(1,b.timeIntervalSince(a)))
+            }
+        }
+        return nil
     }
 }
-
+enum CourseQuickAction { case edit, change, note, task }
+struct CourseQuickSheet: Identifiable {
+    let item: Occurrence
+    let action: CourseQuickAction
+    var id: String { item.id + String(describing: action) }
+}
 struct WeekGrid: View {
     let term: Semester
     let dates: [Date]
     let items: [Occurrence]
     var columnWidth: CGFloat = 83
     var onSelect: ((Occurrence) -> Void)? = nil
-
+    var theme = TimetableTheme()
+    var showCurrentTime = false
+    var onAction: ((Occurrence, CourseQuickAction) -> Void)? = nil
+    private var metrics: WeekGridMetrics { .init(periods: term.periods, items: items, theme: theme) }
     var body: some View {
+        Group {
+            if showCurrentTime {
+                TimelineView(.periodic(from: .now, by: 30)) { context in content(now: context.date) }
+            } else { content(now: nil) }
+        }.padding(.vertical, 8)
+    }
+    private func content(now: Date?) -> some View {
         HStack(alignment: .top, spacing: WeekGridMetrics.spacing) {
-            WeekGridPeriodAxis(periods: term.periods)
+            VStack(spacing: WeekGridMetrics.spacing) {
+                Color.clear.frame(width: WeekGridMetrics.axisWidth, height: WeekGridMetrics.headerHeight)
+                ForEach(term.periods) { p in
+                    VStack(spacing: 1) {
+                        Text(String(p.number)).font(.caption.bold())
+                        Text(p.start).font(.system(size: 8)).monospacedDigit()
+                        Text(p.end).font(.system(size: 8)).monospacedDigit()
+                    }.frame(width: WeekGridMetrics.axisWidth, height: metrics.heights[p.number - 1])
+                        .foregroundStyle(.secondary)
+                }
+            }
             ForEach(dates, id: \.self) { day in
-                WeekGridDayColumn(
-                    day: day,
-                    periods: term.periods,
-                    items: courses(on: day),
-                    column: columnWidth,
-                    onSelect: onSelect
-                )
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    private func courses(on day: Date) -> [Occurrence] {
-        let calendar = SchoolClock.calendar
-        return items.filter { calendar.isDate($0.start, inSameDayAs: day) }
-    }
-}
-
-private struct WeekGridPeriodAxis: View {
-    let periods: [Period]
-
-    var body: some View {
-        VStack(spacing: WeekGridMetrics.spacing) {
-            Text("")
-                .frame(width: WeekGridMetrics.axisWidth, height: WeekGridMetrics.headerHeight)
-            ForEach(periods) { period in
-                WeekGridPeriodLabel(period: period)
+                WeekGridDayColumn(day: day, periods: term.periods,
+                    items: items.filter { SchoolClock.calendar.isDate($0.start, inSameDayAs: day) },
+                    column: columnWidth, metrics: metrics, theme: theme, now: now, onSelect: onSelect, onAction: onAction)
             }
         }
     }
 }
-
-private struct WeekGridPeriodLabel: View {
-    let period: Period
-
-    var body: some View {
-        VStack(spacing: 1) {
-            Text(String(period.number))
-                .font(.caption.bold())
-            Text(period.start)
-                .font(.system(size: 8))
-                .monospacedDigit()
-            Text(period.end)
-                .font(.system(size: 8))
-                .monospacedDigit()
-        }
-        .frame(width: WeekGridMetrics.axisWidth, height: WeekGridMetrics.cell)
-        .foregroundStyle(.secondary)
-    }
-}
-
 private struct WeekGridPlacement: Identifiable {
     let item: Occurrence
     let width: CGFloat
     let height: CGFloat
     let x: CGFloat
     let y: CGFloat
-
     var id: String { item.id }
 }
-
 private struct WeekGridDayColumn: View {
     let day: Date
     let periods: [Period]
     let items: [Occurrence]
     let column: CGFloat
+    let metrics: WeekGridMetrics
+    let theme: TimetableTheme
+    let now: Date?
     let onSelect: ((Occurrence) -> Void)?
-
-    private var isToday: Bool {
-        SchoolClock.calendar.isDateInToday(day)
-    }
-
-    private var weekdayTitle: String {
-        NLFormat.weekdays[SchoolClock.weekday(day) - 1]
-    }
-
-    private var dayTitle: String {
-        String(SchoolClock.calendar.component(.day, from: day))
-    }
-
-    private var cellColor: Color {
-        let opacity: Double = isToday ? 0.10 : 0.05
-        return Color.secondary.opacity(opacity)
-    }
-
-    private var gridHeight: CGFloat {
-        CGFloat(periods.count) * WeekGridMetrics.stride - WeekGridMetrics.spacing
-    }
-
-    // Ordinary Swift function, outside the ViewBuilder.
-    private func makePlacements() -> [WeekGridPlacement] {
-        var result: [WeekGridPlacement] = []
-        for item in items {
-            let first: Int = item.firstPeriod ?? 1
-            let last: Int = item.lastPeriod ?? first
-            let overlapping: [Occurrence] = items.filter { candidate in
-                let candidateFirst: Int = candidate.firstPeriod ?? 1
-                let candidateLast: Int = candidate.lastPeriod ?? 1
-                return candidateFirst <= last && candidateLast >= first
+    let onAction: ((Occurrence, CourseQuickAction) -> Void)?
+    private var isToday: Bool { SchoolClock.calendar.isDateInToday(day) }
+    private func placements() -> [WeekGridPlacement] {
+        // Connected interval clusters share one lane count; greedy assignment prevents overlaps.
+        let sorted = items.sorted { a,b in a.start == b.start ? a.id < b.id : a.start < b.start }
+        var groups: [[Occurrence]] = []
+        var maxEnd: Date?
+        for item in sorted {
+            if let e = maxEnd, item.start < e, !groups.isEmpty {
+                groups[groups.count - 1].append(item); maxEnd = max(e, item.end)
+            } else { groups.append([item]); maxEnd = item.end }
+        }
+        return groups.flatMap { group -> [WeekGridPlacement] in
+            var ends: [Date] = []
+            var lanes: [(Occurrence, Int)] = []
+            for item in group {
+                let lane = ends.firstIndex { $0 <= item.start } ?? ends.count
+                if lane == ends.count { ends.append(item.end) } else { ends[lane] = item.end }
+                lanes.append((item, lane))
             }
-            let slot: Int = overlapping.firstIndex { $0.id == item.id } ?? 0
-            let laneCount: Int = max(1, overlapping.count)
-            let laneWidth: CGFloat = column / CGFloat(laneCount)
-            let span: CGFloat = CGFloat(last - first + 1)
-            let width: CGFloat = max(10.0, laneWidth - 1.0)
-            let height: CGFloat = max(20.0, span * WeekGridMetrics.stride - WeekGridMetrics.spacing)
-            let x: CGFloat = CGFloat(slot) * laneWidth
-            let y: CGFloat = CGFloat(first - 1) * WeekGridMetrics.stride
-            result.append(WeekGridPlacement(item: item, width: width, height: height, x: x, y: y))
-        }
-        return result
-    }
-
-    private var header: some View {
-        VStack(spacing: 2) {
-            Text(weekdayTitle).font(.caption2)
-            Text(dayTitle)
-                .font(.subheadline.bold())
-                .frame(width: 26, height: 22)
-                .foregroundStyle(isToday ? Color.white : Color.primary)
-                .background(isToday ? Color.accentColor : Color.clear, in: Capsule())
-        }
-        .frame(width: column, height: WeekGridMetrics.headerHeight)
-        .foregroundStyle(isToday ? Color.accentColor : Color.secondary)
-    }
-
-    private var backgroundCells: some View {
-        VStack(spacing: WeekGridMetrics.spacing) {
-            ForEach(periods) { _ in
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(cellColor)
-                    .frame(width: column, height: WeekGridMetrics.cell)
+            let width = column / CGFloat(max(1, ends.count))
+            return lanes.compactMap { item,lane in
+                guard let a = item.firstPeriod, let b = item.lastPeriod, metrics.span(a,b) > 0 else { return nil }
+                return WeekGridPlacement(item: item, width: max(1,width-1), height: metrics.span(a,b),
+                                         x: CGFloat(lane)*width, y: metrics.y(a))
             }
         }
     }
-
-    private var grid: some View {
-        ZStack(alignment: .topLeading) {
-            backgroundCells
-            ForEach(makePlacements()) { placement in
-                WeekGridCourseButton(placement: placement, onSelect: onSelect)
-            }
-        }
-        .frame(width: column, height: gridHeight, alignment: .topLeading)
-    }
-
     var body: some View {
         VStack(spacing: WeekGridMetrics.spacing) {
-            header
-            grid
+            VStack(spacing: 2) {
+                Text(NLFormat.weekdays[SchoolClock.weekday(day)-1]).font(.caption2)
+                Text(String(SchoolClock.calendar.component(.day, from: day))).font(.subheadline.bold())
+                    .frame(width: 25, height: 22)
+                    .foregroundStyle(isToday ? Color.white : Color.primary)
+                    .background(isToday ? Color.accentColor : Color.clear, in: Capsule())
+            }.frame(width: column, height: WeekGridMetrics.headerHeight)
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: WeekGridMetrics.spacing) {
+                    ForEach(periods) { p in
+                        RoundedRectangle(cornerRadius: 5).fill(Color.secondary.opacity(isToday ? 0.11 : 0.06))
+                            .frame(width: column, height: metrics.heights[p.number-1])
+                    }
+                }
+                ForEach(placements()) { p in
+                    Button { onSelect?(p.item) } label: {
+                        WeekGridCourseCard(item: p.item, width: p.width, height: p.height, theme: theme)
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel("\(p.item.title)，\(NLFormat.range(p.item))，\(p.item.location)")
+                    .contextMenu {
+                        if let onAction {
+                            Button("编辑课程", icon: "pencil") { onAction(p.item,.edit) }
+                            Button(p.item.extraLessonID == nil ? "停课 / 调课" : "修改 / 取消加课", icon: "calendar.badge.clock") { onAction(p.item,.change) }
+                            Button("创建笔记", icon: "note.text") { onAction(p.item,.note) }
+                            Button("创建任务", icon: "checklist") { onAction(p.item,.task) }
+                        }
+                    }
+                    .offset(x:p.x,y:p.y)
+                }
+                if let now, let y = metrics.position(now, periods: periods, day: day) {
+                    Rectangle().fill(Color.red).frame(width: column,height: 2).offset(y: y)
+                    Circle().fill(Color.red).frame(width: 6,height: 6).offset(x: -1,y: y-2)
+                }
+            }.frame(width:column,height:metrics.gridHeight,alignment:.topLeading)
         }
     }
 }
-
-private struct WeekGridCourseButton: View {
-    let placement: WeekGridPlacement
-    let onSelect: ((Occurrence) -> Void)?
-
-    var body: some View {
-        Button {
-            onSelect?(placement.item)
-        } label: {
-            WeekGridCourseCard(
-                item: placement.item,
-                width: placement.width,
-                height: placement.height
-            )
-        }
-        .buttonStyle(.plain)
-        .offset(x: placement.x, y: placement.y)
-    }
-}
-
 private struct WeekGridCourseCard: View {
     let item: Occurrence
     let width: CGFloat
     let height: CGFloat
-
-    private var courseColor: Color {
-        Color(hex: item.color)
-    }
-
-    private var cardText: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(item.title)
-                .font(.system(size: 10, weight: .semibold))
-                .lineLimit(4)
-                .minimumScaleFactor(0.85)
-            if !item.location.isEmpty {
-                Text(item.location)
-                    .font(.system(size: 9))
-                    .lineLimit(3)
-                    .foregroundStyle(Color.secondary)
-            }
+    let theme: TimetableTheme
+    private var color: Color { Color(hex: item.color) }
+    private var design: Font.Design {
+        switch theme.font {
+        case "rounded": return .rounded
+        case "serif": return .serif
+        case "monospaced": return .monospaced
+        default: return .default
         }
-        .foregroundStyle(Color.primary)
-        .padding(.leading, 6)
-        .padding(.trailing, 2)
-        .padding(.vertical, 3)
-        .frame(width: width, height: height, alignment: .topLeading)
     }
-
-    private var stripe: some View {
-        RoundedRectangle(cornerRadius: 2)
-            .fill(courseColor)
-            .frame(width: 3, height: height)
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(courseColor.opacity(0.28))
-            .frame(width: width, height: height)
-    }
-
     var body: some View {
-        ZStack(alignment: .leading) {
-            cardBackground
-            cardText
-            stripe
+        let shape = RoundedRectangle(cornerRadius: theme.card == "outline" ? 4 : 7)
+        VStack(alignment:.leading,spacing:2) {
+            Text(item.title).font(.system(size:theme.fontSize,weight:.semibold,design:design)).lineLimit(4).minimumScaleFactor(0.75)
+            if !item.location.isEmpty {
+                Text(item.location).font(.system(size:max(8,theme.fontSize-2),design:design)).lineLimit(2)
+            }
+            if item.extraLessonID != nil { Text("加课").font(.system(size:8,weight:.bold)) }
+            else if item.kind == "调课" {Text("调课").font(.system(size:8,weight:.bold))}
         }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .foregroundStyle(theme.card == "solid" ? Color.white : Color.primary)
+        .padding(.leading,5).padding(.trailing,2).padding(.vertical,3)
+        .frame(width:width,height:height,alignment:.topLeading)
+        .background(shape.fill(color.opacity(theme.card == "solid" ? 1 : theme.card == "outline" ? 0.10 : 0.27)))
+        .overlay { shape.strokeBorder(color, lineWidth: theme.card == "outline" ? 1 : 0) }
+        .overlay(alignment:.leading) { Rectangle().fill(color).frame(width:3) }
+        .clipShape(shape)
     }
 }
 
@@ -714,7 +703,7 @@ struct ChangesList: View {
                 let courses=store.data.courses.filter{$0.semesterID==term.id}
                 let ids=Set(courses.map(\.id))
                 let changes=store.data.changes.filter{ids.contains($0.courseID)}
-                if changes.isEmpty { EmptyState(icon:"calendar.badge.clock",title:"没有调课记录",subtitle:"点击某次课程可设置停课或补课。") }
+                if changes.isEmpty { EmptyState(icon:"calendar.badge.clock",title:"没有调课记录",subtitle:"点击某次课程可停课、调课；额外加课独立管理。") }
                 ForEach(changes) { c in
                     if let course=courses.first(where:{$0.id==c.courseID}) {
                         NavigationLink {
@@ -727,13 +716,34 @@ struct ChangesList: View {
                         }
                     }
                 }
-                Section("新增调整") {
-                    ForEach(courses) { c in
+                Section("额外加课") {
+                    NavigationLink{StandaloneLessonEditor(term:term)}label:{Label("新建一次性加课",systemImage:"plus.rectangle.on.folder")}
+                    ForEach(store.data.extras.filter { ids.contains($0.courseID) }) { extra in
+                        if let course = courses.first(where: { $0.id == extra.courseID }) {
+                            NavigationLink {
+                                ExtraLessonEditor(course: course, term: term, lesson: extra)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(course.name)
+                                    Text("\(extra.date) · 第 \(extra.startPeriod)–\(extra.endPeriod) 节").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    ForEach(courses) { course in
+                        NavigationLink {
+                            ExtraLessonEditor(course: course, term: term, lesson: ExtraLesson(courseID: course.id,
+                                date: SchoolClock.day(term.focusDate()), startPeriod: course.startPeriod, endPeriod: course.endPeriod, location: course.location))
+                        } label: { Label("新增 \(course.name) 加课", systemImage: "plus.circle") }
+                    }
+                }
+                Section("新增调整（改变原课次）") {
+                    ForEach(courses.filter{$0.extraOnly != true}) { c in
                         NavigationLink { ChangeDatePicker(course:c,term:term) } label: { Label(c.name, systemImage: "graduationcap") }
                     }
                 }
             } else { Text("暂无学期") }
-        }.navigationTitle("调课与停课").toolbar {ToolbarItem(placement:.cancellationAction){Button("关闭", icon: "xmark"){dismiss()}}}
+        }.navigationTitle("调课、停课与加课").toolbar {ToolbarItem(placement:.cancellationAction){Button("关闭", icon: "xmark"){dismiss()}}}
     }
 }
 struct ChangeDatePicker: View {

@@ -618,6 +618,10 @@ struct CalendarFilterSheet: View {
 
     var body: some View {
         List {
+            Section {
+                Button("显示全部日历") { model.setAllHidden(false) }
+                Button("隐藏全部日历") { model.setAllHidden(true) }
+            }
             ForEach(sources, id: \.self) { source in
                 Section(source) {
                     ForEach(model.calendars.filter { ($0.source?.title ?? "其他") == source }, id: \.calendarIdentifier) { cal in

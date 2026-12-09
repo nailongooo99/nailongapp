@@ -151,7 +151,104 @@ do {
     let firstClass = ScheduleEngine.nextCourseDate(d, semester: term, onOrAfter: date("2027-02-01"))
     expect(firstClass != nil && SchoolClock.day(firstClass!) >= term.startDate, "next course date found")
     expect(ScheduleEngine.nextCourseDate(d, semester: term, onOrAfter: date("2030-01-01")) == nil, "no course after term")
-    print("PASS: \(assertions) schedule, import, backup and privacy assertions.")
+
+    // Additive v1 migration: old snapshots omit the new optional keys.
+    var legacy = try JSONSerialization.jsonObject(with:NLJSON.encode(BackupFile(data:withNotes))) as! [String:Any]
+    var oldData = legacy["data"] as! [String:Any]
+    oldData.removeValue(forKey:"extraLessons");oldData.removeValue(forKey:"timerSession")
+    var oldSettings = oldData["settings"] as! [String:Any]
+    oldSettings.removeValue(forKey:"timetable");oldSettings.removeValue(forKey:"lockMethods")
+    oldSettings["appLock"]=true
+    oldData["settings"]=oldSettings
+    var oldNotes=oldData["notes"] as! [[String:Any]]
+    oldNotes[0].removeValue(forKey:"revisions")
+    oldData["notes"]=oldNotes;legacy["data"]=oldData
+    let migrated=try NLJSON.decode(BackupFile.self,JSONSerialization.data(withJSONObject:legacy)).checked()
+    expect(migrated.extras.isEmpty && migrated.timerSession==nil,"old backup missing optional fields")
+    expect(migrated.settings.methods==[.device] && migrated.settings.theme.automaticColors,"legacy app lock and default theme migration")
+    expect(migrated.notes[0].history.isEmpty,"legacy notes history migration")
+
+    // Extra lessons are independent occurrences, not changes to original dates.
+    var upgraded=d
+    let course=upgraded.courses.first!
+    let extra=ExtraLesson(courseID:course.id,date:"2027-03-06",startPeriod:1,endPeriod:2,location:"B201")
+    upgraded.extras=[extra]
+    try NLValidate.data(upgraded)
+    let sat=ScheduleEngine.day(upgraded,date("2027-03-06"))
+    expect(sat.count==1 && sat[0].extraLessonID==extra.id && sat[0].originalDate==nil,"independent extra class")
+    expect(count(upgraded,"2027-03-02")==count(d,"2027-03-02"),"extra doesn't move original")
+    expect(sat[0].id=="extra-"+extra.id.uuidString && sat[0].kind=="额外加课","stable extra identity")
+    expect(ScheduleEngine.day(upgraded,date("2027-03-02")).first?.kind=="调课","reschedule kind distinct")
+    expect(ScheduleEngine.visibleDays(monday:date("2027-03-01"),items:sat,theme:upgraded.settings.theme).count==7,"weekend class shown")
+    expect(ScheduleEngine.visibleDays(monday:date("2027-03-01"),items:[],theme:upgraded.settings.theme).count==5,"no weekend class compact")
+    upgraded.settings.theme.days="seven"
+    expect(ScheduleEngine.visibleDays(monday:date("2027-03-01"),items:[],theme:upgraded.settings.theme).count==7,"force seven days")
+    expect(ScheduleEngine.courseColor("数学",palette:upgraded.settings.theme.palette)==ScheduleEngine.courseColor(" 数学 ",palette:upgraded.settings.theme.palette),"normalized deterministic color")
+    expect(ScheduleEngine.day(upgraded,date("2027-03-02")).first?.color==sat[0].color,"same course same color")
+    let encodedExtra=try NLJSON.encode(ScheduleFile.make(upgraded,term))
+    let roundExtra=try ScheduleImportDecoder.decode(encodedExtra)
+    expect(roundExtra.extras.count==1 && count(roundExtra,"2027-03-06")==1,"extra lesson survives schedule round-trip")
+    let backupExtra=try NLJSON.decode(BackupFile.self,NLJSON.encode(BackupFile(data:upgraded))).checked()
+    expect(backupExtra.extras==upgraded.extras,"extra stable IDs preserved in backup")
+    var invalidExtra=upgraded;invalidExtra.extras[0].date="2028-01-01"
+    rejects("extra outside term"){try NLValidate.data(invalidExtra)}
+    invalidExtra=upgraded;invalidExtra.extras[0].courseID=UUID()
+    rejects("extra without course"){try NLValidate.data(invalidExtra)}
+    invalidExtra=upgraded;invalidExtra.extras[0].endPeriod=99
+    rejects("extra outside period range"){try NLValidate.data(invalidExtra)}
+    invalidExtra=upgraded;invalidExtra.extras.append(extra)
+    rejects("duplicate extra identity"){try NLValidate.data(invalidExtra)}
+    let standalone=Course(semesterID:term.id,name:"专题讲座",weeks:[],extraOnly:true)
+    upgraded.courses.append(standalone)
+    upgraded.extras.append(ExtraLesson(courseID:standalone.id,date:"2027-03-07",startPeriod:3,endPeriod:3,location:"礼堂"))
+    try NLValidate.data(upgraded)
+    expect(!ScheduleEngine.baseMatches(standalone,term,date("2027-03-01")),"extra-only course does not repeat")
+    expect(count(upgraded,"2027-03-07")==1,"standalone class on Sunday")
+    let standaloneRoundtrip=try ScheduleImportDecoder.decode(NLJSON.encode(ScheduleFile.make(upgraded,term)))
+    expect(standaloneRoundtrip.courses.contains{$0.extraOnly==true && $0.weeks.isEmpty} && count(standaloneRoundtrip,"2027-03-07")==1,"standalone roundtrip")
+    var invalidStandalone=upgraded
+    invalidStandalone.courses[invalidStandalone.courses.count-1].weeks=[1]
+    rejects("extra-only repeating weeks"){try NLValidate.data(invalidStandalone)}
+    var duplicateLesson=extra;duplicateLesson.id=UUID()
+    upgraded.extras.append(duplicateLesson)
+    expect(ScheduleEngine.conflicts(upgraded,semester:term).contains{$0.0.extraLessonID != nil && $0.1.extraLessonID != nil},"extra-extra conflict")
+    var manual=upgraded;manual.settings.theme.automaticColors=false
+    expect(ScheduleEngine.day(manual,date("2027-03-06")).first?.color==course.color,"manual course color retained")
+    var badTheme=upgraded;badTheme.settings.theme.palette=[]
+    rejects("empty theme palette"){try NLValidate.data(badTheme)}
+    let next=ScheduleEngine.next(upgraded,now:date("2027-03-06"))
+    expect(next?.extraLessonID==extra.id || next?.extraLessonID==duplicateLesson.id,"next course includes extras")
+    var linked=upgraded
+    let target=Note(title:"目标")
+    var source=Note(title:"来源",body:"[目标](nailong-note://\(target.id.uuidString))")
+    source.history=[NoteRevision(source)]
+    linked.notes=[source,target]
+    expect(source.linkedNoteIDs==[target.id],"stable note link UUID")
+    expect(NoteLinks.backlinks(to:target.id,in:linked.notes).map(\.id)==[source.id],"computed backlinks")
+    var deletedSource=source;deletedSource.deleted=Date()
+    expect(NoteLinks.backlinks(to:target.id,in:[deletedSource,target]).isEmpty,"trash excluded from backlinks")
+    let formatted=NoteFormatting.insert("甲😀乙",range:NSRange(location:1,length:2),prefix:"**",suffix:"**")
+    expect(formatted.text=="甲**😀**乙" && formatted.range==NSRange(location:3,length:2),"UTF16 selection preserves emoji")
+    let inserted=NoteFormatting.insert("甲乙",range:NSRange(location:1,length:0),prefix:"*",suffix:"*",placeholder:"中")
+    expect(inserted.text=="甲*中*乙","insert formatting at cursor")
+    let timerStart=date("2027-03-06")
+    linked.timerSession=TimerSession(mode:.focus,title:"专注",start:timerStart,end:timerStart.addingTimeInterval(1500))
+    linked.settings.methods=[.face,.touch,.password]
+    let restored=try NLJSON.decode(BackupFile.self,NLJSON.encode(BackupFile(data:linked))).checked()
+    expect(restored.notes[0].history.count==1 && restored.notes[0].linkedNoteIDs==[target.id],"note history and links backup")
+    expect(restored.settings.appLock && restored.settings.methods==[.face,.touch,.password],"lock methods backup metadata")
+    expect(restored.timerSession?.occurrence.kind=="专注","timer persistence and mode")
+    expect(WidgetSnapshot.build(linked,now:date("2027-03-01")).privacy,"app lock masks widgets")
+    var invalidTimer=linked;invalidTimer.timerSession?.end=timerStart.addingTimeInterval(9*3600)
+    rejects("timer exceeds eight hours"){try NLValidate.data(invalidTimer)}
+    var tooMany=linked;tooMany.notes[0].history=(0..<31).map{_ in NoteRevision(source)}
+    rejects("history limit"){try NLValidate.data(tooMany)}
+    var taskData=linked
+    taskData.events=[PersonalEvent(title:"作业",kind:"作业",courseID:course.id)]
+    try NLValidate.data(taskData)
+    taskData.events[0].courseID=UUID()
+    rejects("task references missing course"){try NLValidate.data(taskData)}
+    print("PASS: \(assertions) schedule, migration, extras, note links, formatting, backup, timers and privacy assertions.")
 } catch {
     fputs("FAIL: \(error)\n",stderr);exit(1)
 }

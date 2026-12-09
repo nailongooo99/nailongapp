@@ -29,7 +29,7 @@ extension Notification.Name {
 @main
 struct NailongApp: App {
     @UIApplicationDelegateAdaptor(NailongDelegate.self) var delegate
-    @StateObject private var store = AppStore()
+    @StateObject private var store = AppStore.shared
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -47,7 +47,9 @@ struct RootView: View {
     @State private var locked = true
     @State private var authenticating = false
     @State private var unlockError = ""
+    @State private var unlockPassword = ""
     @State private var requestedItem: Occurrence?
+    @State private var incoming: IncomingFile?
     var body: some View {
         ZStack {
             if let error = store.storageError {
@@ -76,18 +78,36 @@ struct RootView: View {
                     Image(systemName: "lock.shield").font(.system(size: 50, weight: .light)).foregroundStyle(Color.accentColor)
                     Text("nailong").font(.largeTitle.bold())
                     Text("个人学习空间已锁定").foregroundStyle(.secondary)
-                    Button { unlock() } label: { Label("解锁", systemImage: "faceid").frame(minWidth: 120) }
-                        .buttonStyle(.borderedProminent).disabled(authenticating || phase != .active)
+                    ForEach(store.data.settings.methods.filter{$0 != .password}) { method in
+                        Button { unlock(method) } label: {
+                            Label(method.title,systemImage:method == .face ? "faceid" : method == .touch ? "touchid" : "lock.open")
+                                .frame(minWidth:140)
+                        }.buttonStyle(.borderedProminent)
+                            .disabled(authenticating || phase != .active || !AppAuthentication.available(method))
+                    }
+                    if store.data.settings.methods.contains(.password) {
+                        SecureField("输入应用密码",text:$unlockPassword).textContentType(.password)
+                            .textFieldStyle(.roundedBorder).frame(maxWidth:260)
+                            .onSubmit{unlock(.password)}
+                        Button("密码解锁",icon:"key.fill"){unlock(.password)}
+                            .buttonStyle(.borderedProminent)
+                            .disabled(authenticating || unlockPassword.isEmpty || phase != .active)
+                    }
+                    if !store.data.settings.methods.contains(where:AppAuthentication.available) {
+                        Text("当前没有可用的已配置验证方式，请检查系统生物识别设置。").font(.caption).foregroundStyle(.secondary)
+                    }
                     if !unlockError.isEmpty { Text(unlockError).font(.footnote).foregroundStyle(.secondary) }
                 }.padding()
             }
         }
-        .onAppear { if !store.data.settings.appLock { locked = false }; applyShortcut(); store.refresh() }
+        .onAppear { if !store.data.settings.appLock { locked = false;store.isAppUnlocked=true }; applyShortcut(); store.refresh();checkIncoming() }
         .onChange(of: phase) { newPhase in
-            if newPhase == .background, store.data.settings.appLock, !authenticating { locked = true; requestedItem = nil }
-            if newPhase == .active { applyShortcut(); store.refresh() }
+            if newPhase == .background, store.data.settings.appLock, !authenticating {
+                locked=true;requestedItem=nil;incoming=nil;unlockPassword="";store.isAppUnlocked=false
+            }
+            if newPhase == .active { applyShortcut(); store.refresh();checkIncoming() }
         }
-        .onChange(of: store.data.settings.appLock) { _ in locked = false }
+        .onChange(of: store.data.settings.appLock) { _ in locked = false;store.isAppUnlocked=true }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in store.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in store.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .nailongOpenOccurrence)) { event in
@@ -98,7 +118,17 @@ struct RootView: View {
             tab = .calendar
             SystemCalendarModel.shared.wantsNewEvent = true
         }
+        .sheet(item:$incoming){file in
+            NavigationStack{IncomingFileReview(file:file)}
+        }
         .onOpenURL { url in
+            if url.isFileURL {
+                do {
+                    _=try IncomingFiles.stage(url,directory:IncomingFiles.localDirectory())
+                    checkIncoming()
+                }catch{store.report(error)}
+                return
+            }
             guard url.scheme == "nailong" else { return }
             if url.host == "notes" { tab = .notes }
             else if url.host == "courses" { tab = .courses }
@@ -107,6 +137,12 @@ struct RootView: View {
             else { tab = .home }
         }
         .storeAlert()
+    }
+    func checkIncoming() {
+        guard store.storageError==nil,phase == .active,
+              !store.data.settings.appLock || !locked,
+              incoming==nil,requestedItem==nil else{return}
+        incoming=IncomingFiles.list().first
     }
     func open(_ id: String) {
         tab = .courses
@@ -118,15 +154,24 @@ struct RootView: View {
         requestedItem = ScheduleEngine.occurrences(d,from:from,to:to).first { $0.id == id }
     }
     func applyShortcut() {
+        guard !store.data.settings.appLock || !locked else {return}
         guard let route = UserDefaults.standard.string(forKey: "nailong.shortcut.route") else { return }
         UserDefaults.standard.removeObject(forKey: "nailong.shortcut.route")
         tab = route == "notes" ? .notes : route == "courses" ? .courses : route == "calendar" ? .calendar : .home
     }
-    func unlock() {
+    func unlock(_ method:LockMethod) {
+        guard !authenticating, store.data.settings.methods.contains(method) else{return}
         authenticating = true
         Task {
             defer { authenticating = false }
-            do { try await AppAuthentication.authorize(); locked = false; unlockError = "" }
+            do {
+                if method == .password {try PasswordVault.verify(unlockPassword)}
+                else {try await AppAuthentication.authorize(method)}
+                locked=false;unlockError="";unlockPassword=""
+                store.isAppUnlocked=true
+                applyShortcut()
+                checkIncoming()
+            }
             catch { unlockError = error.localizedDescription }
         }
     }

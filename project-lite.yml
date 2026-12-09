@@ -9,10 +9,11 @@ options:
 settings:
   base:
     IPHONEOS_DEPLOYMENT_TARGET: '16.0'
-    SWIFT_VERSION: '5.0'
+    SWIFT_VERSION: '5.0' # Swift 6.4 compiler in Swift 5 compatibility mode
+    SDKROOT: iphoneos
     SWIFT_STRICT_CONCURRENCY: minimal
     MARKETING_VERSION: 1.0.0
-    CURRENT_PROJECT_VERSION: '3'
+    CURRENT_PROJECT_VERSION: '4'
     NAILONG_BUNDLE_ID: app.nailong.personal
     NAILONG_APP_GROUP: group.app.nailong.personal
     CODE_SIGN_STYLE: Automatic

@@ -100,6 +100,9 @@ struct CourseEditor: View {
                 HexPicker(hex: $course.color)
                 TextField("备注", text: $course.notes, axis: .vertical).lineLimit(2...6)
             }
+            if course.extraOnly == true {
+                Section("课次类型"){Text("仅额外加课 · 在加课记录中安排日期与节次。").foregroundStyle(.secondary)}
+            } else {
             Section("时间安排") {
                 Picker("星期", selection: $course.weekday) {
                     ForEach(1...7,id:\.self) { Text(NLFormat.weekdays[$0-1]).tag($0) }
@@ -137,6 +140,7 @@ struct CourseEditor: View {
                     }
                 }
             }
+            }
         }.navigationTitle("编辑课程").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", icon: "xmark") { dismiss() } }
@@ -173,6 +177,12 @@ struct EventEditor: View {
                     ForEach(["个人日程","作业","考试","待办","其他"],id:\.self) { Text($0).tag($0) }
                 }
                 TextField("地点",text:$event.location)
+                Picker("关联课程",selection:$event.courseID) {
+                    Text("不关联").tag(Optional<UUID>.none)
+                    ForEach(store.data.semesters){s in
+                        Section(s.name){ForEach(store.data.courses.filter{$0.semesterID==s.id}){c in Text(c.name).tag(Optional(c.id))}}
+                    }
+                }
                 TextField("备注",text:$event.notes,axis:.vertical).lineLimit(3...8)
                 Toggle("已完成",isOn:$event.done)
             }
@@ -213,7 +223,7 @@ struct ChangeEditor: View {
                 Toggle("本次停课",isOn:$change.cancelled)
             }
             if !change.cancelled {
-                Section("调课 / 补课") {
+                Section("调课（替换原课次）") {
                     DatePicker("新日期",selection:Binding(get:{SchoolClock.parse(change.newDate) ?? Date()},set:{change.newDate=SchoolClock.day($0)}),displayedComponents:.date)
                     Picker("开始节次",selection:$change.startPeriod) {
                         ForEach(term.periods) { Text("第 \($0.number) 节").tag($0.number) }
@@ -247,7 +257,7 @@ struct OccurrenceDetail: View {
     @State private var sheet: Edit?
     @State private var delete = false
     enum Edit: String, Identifiable {
-        case course, event, change, note
+        case course, event, change, note, task
         var id: String { rawValue }
     }
     var course: Course? { store.data.courses.first{$0.id==item.courseID} }
@@ -267,9 +277,11 @@ struct OccurrenceDetail: View {
             if let course, let term {
                 Section("课程") {
                     LabeledContent("所属学期",value:term.name)
-                    LabeledContent("周次",value:course.weeks.map(String.init).joined(separator:", "))
-                    Button("编辑重复课程", icon: "pencil") { sheet = .course }
-                    Button("单次停课 / 调课", icon: "calendar.badge.exclamationmark") { sheet = .change }
+                    LabeledContent("周次",value:course.extraOnly == true ? "仅额外加课" : course.weeks.map(String.init).joined(separator:", "))
+                    if let kind=item.kind {LabeledContent("课次类型",value:kind)}
+                    Button("编辑课程信息", icon: "pencil") { sheet = .course }
+                    Button(item.extraLessonID == nil ? "单次停课 / 调课" : "修改 / 取消额外加课", icon: "calendar.badge.exclamationmark") { sheet = .change }
+                    Button("创建关联任务", icon: "checklist") { sheet = .task }
                     Button("新建关联笔记", icon: "note.text.badge.plus") { sheet = .note }
                     if store.data.settings.liveActivities && item.end>Date() {
                         Button("启动实时活动", icon: "timer") { store.startLive(item) }
@@ -286,18 +298,22 @@ struct OccurrenceDetail: View {
                 }
             } else if let event {
                 Section {
+                    if !event.allDay && event.end > Date() && store.data.settings.liveActivities {
+                        Button("开始\(event.kind == "考试" ? "考试" : "事项")倒计时", icon: "timer") { store.startLive(item) }
+                    }
                     Button("编辑事项", icon: "pencil") { sheet = .event }
                     Button(event.done ? "标记未完成" : "标记完成", icon: event.done ? "circle" : "checkmark.circle") {
                         store.perform { d in if let i=d.events.firstIndex(where:{$0.id==event.id}) { d.events[i].done.toggle() } }
                     }
                 }
             }
-            Section { Button(item.courseID == nil ? "删除事项" : "删除整个重复课程",role:.destructive) { delete=true } }
+            Section { Button(item.extraLessonID != nil ? "删除本次加课" : item.courseID == nil ? "删除事项" : "删除整个重复课程",role:.destructive) { delete=true } }
         }.navigationTitle("详情").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭", icon: "xmark") { dismiss() } } }
             .confirmationDialog("确认删除？",isPresented:$delete,titleVisibility:.visible) {
                 Button("删除", icon: "trash", role:.destructive) {
-                    if let id=item.courseID { store.deleteCourse(id) }
+                    if let id=item.extraLessonID { store.perform { $0.extras.removeAll { $0.id == id } } }
+                    else if let id=item.courseID { store.deleteCourse(id) }
                     if let id=item.eventID { store.perform{$0.events.removeAll{$0.id==id}} }
                     dismiss()
                 }
@@ -308,14 +324,124 @@ struct OccurrenceDetail: View {
                     case .course: if let course,let term { CourseEditor(course:course,semester:term) }
                     case .event: if let event { EventEditor(event:event) }
                     case .change:
-                        if let course,let term,let original=item.originalDate {
+                        if let course, let term, let id = item.extraLessonID, let extra = store.data.extras.first(where: {$0.id == id}) {
+                            ExtraLessonEditor(course: course, term: term, lesson: extra)
+                        } else if let course,let term,let original=item.originalDate {
                             ChangeEditor(course:course,term:term,change:store.data.changes.first{$0.courseID==course.id && $0.originalDate==original} ??
                                 CourseChange(courseID:course.id,originalDate:original,newDate:SchoolClock.day(item.start),
                                              startPeriod:item.firstPeriod ?? course.startPeriod,endPeriod:item.lastPeriod ?? course.endPeriod,location:item.location))
                         }
                     case .note: NoteEditor(note:Note(courseID:item.courseID))
+                    case .task: EventEditor(event: CourseQuickEditor.task(for: item))
                     }
                 }
+            }.storeAlert()
+    }
+}
+
+struct ExtraLessonEditor: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let course: Course
+    let term: Semester
+    @State var lesson: ExtraLesson
+    var body: some View {
+        Form {
+            Section("独立课次") {
+                LabeledContent("课程", value: course.name)
+                Text("额外加课不会移动、覆盖或停掉原定课程。").font(.footnote).foregroundStyle(.secondary)
+                DatePicker("加课日期", selection: Binding(get: { SchoolClock.parse(lesson.date) ?? Date() },
+                    set: { lesson.date = SchoolClock.day($0) }), displayedComponents: .date)
+                Picker("开始节次", selection: $lesson.startPeriod) {
+                    ForEach(term.periods) { Text("第 \($0.number) 节").tag($0.number) }
+                }.onChange(of: lesson.startPeriod) { n in lesson.endPeriod = max(n,lesson.endPeriod) }
+                Picker("结束节次", selection: $lesson.endPeriod) {
+                    ForEach(term.periods.filter { $0.number >= lesson.startPeriod }) { Text("第 \($0.number) 节").tag($0.number) }
+                }
+                TextField("地点", text: $lesson.location)
+            }
+            if store.data.extras.contains(where: { $0.id == lesson.id }) {
+                Button("取消这次额外加课", role: .destructive) {
+                    if store.perform({ $0.extras.removeAll { $0.id == lesson.id } }) { dismiss() }
+                }
+            }
+        }.navigationTitle("额外加课")
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消", icon: "xmark") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("保存", icon: "checkmark") {
+                        if store.perform({ d in
+                            if let i = d.extras.firstIndex(where: { $0.id == lesson.id }) { d.extras[i] = lesson }
+                            else { d.extras.append(lesson) }
+                        }) { dismiss() }
+                    }
+                }
+            }.storeAlert()
+    }
+}
+struct CourseQuickEditor: View {
+    @EnvironmentObject private var store: AppStore
+    let request: CourseQuickSheet
+    static func task(for item: Occurrence) -> PersonalEvent {
+        let start = max(Date(),item.end)
+        return PersonalEvent(title: item.title + " · 作业", start: start, end: start.addingTimeInterval(3600), notes: "关联课程：" + item.title, kind: "作业", courseID:item.courseID)
+    }
+    var body: some View {
+        let item = request.item
+        if let course = store.data.courses.first(where: { $0.id == item.courseID }),
+           let term = store.data.semesters.first(where: { $0.id == course.semesterID }) {
+            switch request.action {
+            case .edit: CourseEditor(course:course,semester:term)
+            case .change:
+                if let id = item.extraLessonID, let extra = store.data.extras.first(where: { $0.id == id }) {
+                    ExtraLessonEditor(course:course,term:term,lesson:extra)
+                } else if let original = item.originalDate {
+                    ChangeEditor(course:course,term:term,change:store.data.changes.first { $0.courseID == course.id && $0.originalDate == original } ??
+                        CourseChange(courseID:course.id,originalDate:original,newDate:SchoolClock.day(item.start),
+                            startPeriod:item.firstPeriod ?? course.startPeriod,endPeriod:item.lastPeriod ?? course.endPeriod,location:item.location))
+                }
+            case .note: NoteEditor(note: Note(title: item.title, courseID: course.id))
+            case .task: EventEditor(event: Self.task(for:item))
+            }
+        } else { Text("该课程已不存在") }
+    }
+}
+
+struct StandaloneLessonEditor:View {
+    @EnvironmentObject private var store:AppStore
+    @Environment(\.dismiss) private var dismiss
+    let term:Semester
+    @State private var title=""
+    @State private var teacher=""
+    @State private var room=""
+    @State private var date=Date()
+    @State private var start=1
+    @State private var end=1
+    @State private var color="#6F83BC"
+    var body:some View {
+        Form {
+            Section("独立课程") {
+                TextField("课程名称",text:$title)
+                TextField("教师",text:$teacher)
+                TextField("地点",text:$room)
+                HexPicker(hex:$color)
+                Text("新建课程信息及一个独立课次，不创建重复课程。").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("课次") {
+                DatePicker("日期",selection:$date,displayedComponents:.date)
+                Picker("开始节次",selection:$start){ForEach(term.periods){Text("第 \($0.number) 节").tag($0.number)}}
+                    .onChange(of:start){end=max(end,$0)}
+                Picker("结束节次",selection:$end){ForEach(term.periods.filter{$0.number>=start}){Text("第 \($0.number) 节").tag($0.number)}}
+            }
+        }.navigationTitle("新建一次性加课").onAppear{date=term.focusDate()}
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction){Button("取消",icon:"xmark"){dismiss()}}
+                ToolbarItem(placement:.confirmationAction){Button("保存",icon:"checkmark"){
+                    let course=Course(semesterID:term.id,name:title,teacher:teacher,location:room,weekday:SchoolClock.weekday(date),
+                        startPeriod:start,endPeriod:end,weeks:[],color:color,extraOnly:true)
+                    let extra=ExtraLesson(courseID:course.id,date:SchoolClock.day(date),startPeriod:start,endPeriod:end,location:room)
+                    if store.perform({$0.courses.append(course);$0.extras.append(extra)}){dismiss()}
+                }}
             }.storeAlert()
     }
 }

@@ -10,4 +10,5 @@ struct CourseActivityAttributes: ActivityAttributes {
     var occurrenceID: String
     var title: String
     var location: String
+    var mode: String? = nil
 }

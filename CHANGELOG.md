@@ -1,34 +1,14 @@
-# Changelog
+# 更新记录
 
-## 1.0.0 (build 3) — 日程页、课程显示修复与界面优化
-- 新增「日程」页（课程与笔记之间）：EventKit 读取、新建、编辑、删除 Apple 日历日程；月历/列表、日历筛选、重复日程范围选择、提醒、重复、全天/多日、网址与备注；权限未授权/拒绝/仅添加/受限的完整引导；监听系统日历变化自动刷新。
-- 修复导入课表后课程不显示：周课表/月历首次进入、导入成功、切换学期时自动定位到学期内；日期在学期外时显示提示与“回到学期”；空白周提供“跳到下一次有课的一周”。
-- 周课表网格改为自适应屏幕宽度（不再需要横向滚动），重写日期头、今天高亮、课程卡片；PNG 导出沿用固定列宽。
-- 所有按钮（含导航栏、菜单、表单、对话框）补充 SF Symbols 图标。
-- 主页新增“今日日程（Apple 日历）”卡片与“新建日程”快捷入口；快捷指令新增“查看日程”；URL `nailong://schedule` 打开日程页。
-- 统一卡片、分组背景与圆角风格；CI 在缺少 Xcode 27.2 时回退到最新的 Xcode 27.x。
-- 新增 `Semester.focusDate` / `ScheduleEngine.nextCourseDate` 及对应域模型断言。
-- 构建号 3。Apple SDK 编译与真机验证仍需通过 GitHub Actions 与 `docs/DEVICE-TEST-CHECKLIST.md` 完成。
+## 1.0.0 (build 4)
 
-## 1.0.0 — initial source release
-- Four-tab native app, offline Core Data snapshot store.
-- Semester/course/timetable and personal schedule management, JSON imports with schema and templates.
-- Markdown notes, attachments, folders, tags, trash, text/PDF export.
-- Optional EventKit sync, local notifications, ActivityKit and WidgetKit integrations.
-- Backup/restore, appearance, application lock.
-- Xcode 27.2 Actions pipeline: unsigned full and lite IPAs.
-- Domain test harness and device acceptance checklist.
+- 原生 SDK 27.2 构建、最低 iOS 16.0；保持 Full / Lite 两种构建。
+- 周课表增加自适应五/七日、节次高度、时间线、稳定配色、换周手势、长按操作和主题；横屏布局适配。
+- 独立 ExtraLesson 数据模型，与 CourseChange 调课分离，支持额外单次课程和 JSON 导入导出。
+- 笔记编辑器增加光标/选区格式操作、实时 Markdown 预览、表格、代码、引用、常用数学公式、内嵌图片/附件、双向链接、版本历史与失败草稿恢复。
+- 课间、专注、考试、自习计时；扩展实时活动、小组件隐私及六个直接执行的快捷指令。
+- 系统分享扩展和待处理收件箱；恢复备份需用户确认。
+- Face ID / Touch ID / 独立密码组合应用锁、Keychain 密码验证、日历筛选全选/全不选、关于页开发者 @nailong。
+- 旧数据保持可读，领域逻辑测试增至 105 项断言。
 
-Source delivery; GitHub macOS build and on-device acceptance still required.
-
-### 1.0.0 — buildfix1
-- Split WeekGrid into small typed subviews to address the Swift compiler type-check timeout reported in both CI jobs.
-- No changes to app version or features. Apple SDK build must be rerun.
-
-
-### 1.0.0 (build 2) — JSON import repair
-- Replace the course page's fileImporter-to-sheet transition with a dedicated import form and UIKit document picker.
-- Add direct JSON paste, Markdown fence normalization, shared file/text validation, readable in-page errors and confirmation.
-- Show success feedback and navigate to the imported semester after transactional save.
-- Preserve the v1 JSON schema, existing data model, previous WeekGrid compiler repair, bundle identifiers, minimum iOS 16.0 and Xcode 27.2 CI.
-- 62 portable domain assertions and 18 Swift syntax checks passed. Apple SDK compilation and on-device picker/paste verification remain pending.
+本版本尚未在 Apple SDK/macOS 环境完成编译及真机验收，需通过 GitHub Actions 和真机清单验证。

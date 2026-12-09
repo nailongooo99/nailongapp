@@ -162,7 +162,8 @@ struct ScheduleImportView: View {
             LabeledContent("结束", value: preview.semester.endDate)
             LabeledContent("节次 / 周数", value: "\(preview.semester.periods.count) / \(preview.semester.weekCount)")
             LabeledContent("课程安排", value: "\(preview.data.courses.count)")
-            LabeledContent("单次调整", value: "\(preview.data.changes.count)")
+            LabeledContent("调课 / 停课", value: "\(preview.data.changes.count)")
+            LabeledContent("独立加课", value: "\(preview.data.extras.count)")
             if preview.conflicts > 0 {
                 Label("发现 \(preview.conflicts) 处课程重叠，请核对", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)

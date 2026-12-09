@@ -102,6 +102,7 @@ struct Course: Codable, Hashable, Identifiable {
     var weeks: [Int] = [1]
     var color = "#6F83BC"
     var notes = ""
+    var extraOnly: Bool? = nil
 }
 struct CourseChange: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -112,6 +113,66 @@ struct CourseChange: Codable, Hashable, Identifiable {
     var startPeriod: Int
     var endPeriod: Int
     var location: String
+}
+/// An independent lesson: no original occurrence is moved or suppressed.
+struct ExtraLesson: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var courseID: UUID
+    var date: String
+    var startPeriod: Int
+    var endPeriod: Int
+    var location: String
+}
+struct NoteRevision: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var date = Date()
+    var title: String
+    var body: String
+    var tags: [String]
+    init(_ note: Note) { title = note.title; body = note.body; tags = note.tags }
+}
+struct TimetableTheme: Codable, Hashable {
+    var days = "auto" // auto, five (unless weekend has class), seven
+    var density = "auto" // auto, compact, comfortable
+    var font = "system" // system, rounded, serif, monospaced
+    var fontSize = 11.0
+    var background = "system"
+    var card = "soft" // soft, outline, solid
+    var automaticColors = true
+    var palette = ["#6679B5", "#318779", "#A56B38", "#A76085", "#537FA5", "#7770A9", "#A56957", "#60874B"]
+    var nowLine = true
+}
+enum LockMethod: String, Codable, CaseIterable, Identifiable {
+    case face, touch, password, device
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .face: return "面容 ID"
+        case .touch: return "触控 ID"
+        case .password: return "独立应用密码"
+        case .device: return "系统验证（旧版）"
+        }
+    }
+}
+enum TimerMode: String, Codable, CaseIterable, Identifiable {
+    case breakTime = "课间", focus = "专注", exam = "考试", study = "自习"
+    var id: String { rawValue }
+    var defaultMinutes: Int {
+        switch self { case .breakTime: return 10; case .focus: return 25; case .exam: return 90; case .study: return 45 }
+    }
+    var icon: String {
+        switch self { case .breakTime: return "cup.and.saucer"; case .focus: return "scope"; case .exam: return "doc.text"; case .study: return "book" }
+    }
+}
+struct TimerSession: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var mode: TimerMode
+    var title: String
+    var start: Date
+    var end: Date
+    var occurrence: Occurrence {
+        Occurrence(id:"timer-"+id.uuidString,title:title,location:"",start:start,end:end,color:"#348F80",kind:mode.rawValue)
+    }
 }
 struct PersonalEvent: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -124,6 +185,7 @@ struct PersonalEvent: Codable, Hashable, Identifiable {
     var color = "#348F80"
     var kind = "个人日程"
     var done = false
+    var courseID: UUID? = nil // optional task-to-course relation
 }
 struct Attachment: Codable, Hashable, Identifiable {
     var id = UUID()
@@ -147,7 +209,41 @@ struct Note: Codable, Hashable, Identifiable {
     var modified = Date()
     var deleted: Date? = nil
     var attachments: [Attachment] = []
+    var revisions: [NoteRevision]? = nil
+    var history: [NoteRevision] { get { revisions ?? [] } set { revisions = newValue } }
+    /// UUID links do not break when a note title changes.
+    var linkedNoteIDs: Set<UUID> { NoteLinks.ids(body, scheme: "nailong-note") }
 }
+enum NoteFormatting {
+    static func insert(_ text: String, range: NSRange, prefix: String, suffix: String = "", placeholder: String = "") -> (text: String, range: NSRange) {
+        let source = text as NSString
+        let location = min(max(0,range.location),source.length)
+        let safe = NSRange(location: location, length: min(max(0,range.length), source.length-location))
+        let selected = safe.length > 0 ? source.substring(with:safe) : placeholder
+        let replacement = prefix + selected + suffix
+        return (source.replacingCharacters(in:safe,with:replacement),
+                NSRange(location:location + (prefix as NSString).length, length:(selected as NSString).length))
+    }
+}
+enum NoteLinks {
+    static func ids(_ body: String, scheme: String) -> Set<UUID> {
+        let pattern = NSRegularExpression.escapedPattern(for: scheme) + "://([0-9A-Fa-f-]{36})"
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return Set(re.matches(in: body, range: NSRange(body.startIndex..., in: body)).compactMap {
+            guard let range = Range($0.range(at: 1), in: body) else { return nil }
+            return UUID(uuidString: String(body[range]))
+        })
+    }
+    static func label(_ title: String) -> String {
+        title.replacingOccurrences(of: "[", with: "［").replacingOccurrences(of: "]", with: "］")
+            .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\\", with: "＼")
+    }
+    static func backlinks(to id: UUID, in notes: [Note]) -> [Note] {
+        notes.filter { $0.id != id && $0.deleted == nil && $0.linkedNoteIDs.contains(id) }
+    }
+}
+
 struct Preferences: Codable, Hashable {
     var reminders = false
     var reminderMinutes = 10
@@ -159,13 +255,20 @@ struct Preferences: Codable, Hashable {
     var appearance = "system"
     var accent = "#6F83BC"
     var appLock = false
+    var timetable: TimetableTheme? = nil
+    var lockMethods: [LockMethod]? = nil
+    var theme: TimetableTheme { get { timetable ?? TimetableTheme() } set { timetable = newValue } }
+    var methods: [LockMethod] { get { lockMethods ?? (appLock ? [.device] : []) } set { lockMethods = newValue; appLock = !newValue.isEmpty } }
 }
 struct NLData: Codable, Hashable {
     var semesters: [Semester] = []
     var activeSemesterID: UUID? = nil
     var courses: [Course] = []
     var changes: [CourseChange] = []
+    var extraLessons: [ExtraLesson]? = nil
+    var extras: [ExtraLesson] { get { extraLessons ?? [] } set { extraLessons = newValue } }
     var events: [PersonalEvent] = []
+    var timerSession: TimerSession? = nil
     var folders: [NoteFolder] = []
     var notes: [Note] = []
     var settings = Preferences()
@@ -184,14 +287,31 @@ struct Occurrence: Codable, Hashable, Identifiable {
     var allDay = false
     var done = false
     var originalDate: String? = nil
+    var extraLessonID: UUID? = nil
+    var kind: String? = nil
     var firstPeriod: Int? = nil
     var lastPeriod: Int? = nil
     var notes = ""
 }
 enum ScheduleEngine {
+    static func courseColor(_ name: String, palette: [String]) -> String {
+        let colors = palette.isEmpty ? TimetableTheme().palette : palette
+        let key = name.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+        let hash = key.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        return colors[Int(hash % UInt64(colors.count))]
+    }
+    static func visibleDays(monday: Date, items: [Occurrence], theme: TimetableTheme) -> [Date] {
+        let hasWeekend = items.contains { $0.courseID != nil && SchoolClock.weekday($0.start) >= 6 }
+        return (0..<(theme.days == "seven" || hasWeekend ? 7 : 5)).map { SchoolClock.add($0, monday) }
+    }
+    static func next(_ d: NLData, now: Date = Date()) -> Occurrence? {
+        guard let s = d.activeSemester, let end = SchoolClock.parse(s.endDate) else { return nil }
+        return occurrences(d, from: now, to: SchoolClock.add(1, end), includePersonal: false)
+            .first { $0.start >= now }
+    }
     static func baseMatches(_ course: Course, _ semester: Semester, _ day: Date) -> Bool {
         guard let first = SchoolClock.parse(semester.startDate), semester.contains(day) else { return false }
-        return SchoolClock.weekday(day) == course.weekday && course.weeks.contains(SchoolClock.week(day, start: first))
+        return course.extraOnly != true && SchoolClock.weekday(day) == course.weekday && course.weeks.contains(SchoolClock.week(day, start: first))
     }
     static func occurrences(_ data: NLData, from: Date, to: Date, includePersonal: Bool = true, semesterID: UUID? = nil) -> [Occurrence] {
         guard from < to else { return [] }
@@ -212,16 +332,31 @@ enum ScheduleEngine {
                 }
                 for change in changes where !change.cancelled {
                     guard let date = SchoolClock.parse(change.newDate) else { continue }
-                    if let item = make(course, semester, date, change.originalDate, change.startPeriod, change.endPeriod, change.location) {
+                    if var item = make(course, semester, date, change.originalDate, change.startPeriod, change.endPeriod, change.location) {
+                        item.kind = "调课"
                         result.append(item)
                     }
                 }
+                for extra in data.extras where extra.courseID == course.id {
+                    guard let date = SchoolClock.parse(extra.date),
+                          var item = make(course, semester, date, extra.date, extra.startPeriod, extra.endPeriod, extra.location) else { continue }
+                    item.id = "extra-\(extra.id.uuidString)"
+                    item.originalDate = nil
+                    item.extraLessonID = extra.id
+                    item.kind = "额外加课"
+                    result.append(item)
+                }
+            }
+        }
+        if data.settings.theme.automaticColors {
+            for i in result.indices {
+                result[i].color = courseColor(result[i].title, palette: data.settings.theme.palette)
             }
         }
         if includePersonal {
             result += data.events.map {
                 Occurrence(id: "event-\($0.id.uuidString)", eventID: $0.id, title: $0.title, location: $0.location,
-                           start: $0.start, end: $0.end, color: $0.color, allDay: $0.allDay, done: $0.done, notes: $0.notes)
+                           start: $0.start, end: $0.end, color: $0.color, allDay: $0.allDay, done: $0.done, kind: $0.kind, notes: $0.notes)
             }
         }
         return result.filter { $0.start < to && $0.end > from }.sorted {
@@ -286,7 +421,11 @@ enum NLValidate {
         try check(!c.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "课程名称不能为空")
         try check((1...7).contains(c.weekday), "\(c.name)：weekday 须为 1–7（周一至周日）")
         try check(c.startPeriod >= 1 && c.endPeriod >= c.startPeriod && c.endPeriod <= s.periods.count, "\(c.name)：节次越界")
-        try check(!c.weeks.isEmpty && Set(c.weeks).count == c.weeks.count && c.weeks.allSatisfy { $0 >= 1 && $0 <= s.weekCount }, "\(c.name)：周次为空、重复或越界")
+        if c.extraOnly == true {
+            try check(c.weeks.isEmpty, "\(c.name)：仅加课课程不得设置重复周次")
+        } else {
+            try check(!c.weeks.isEmpty && Set(c.weeks).count == c.weeks.count && c.weeks.allSatisfy { $0 >= 1 && $0 <= s.weekCount }, "\(c.name)：周次为空、重复或越界")
+        }
         try check(color(c.color), "\(c.name)：颜色须为 #RRGGBB")
     }
     static func unique<T: Hashable>(_ items: [T], _ label: String) throws {
@@ -297,6 +436,7 @@ enum NLValidate {
         try unique(d.courses.map(\.id), "课程")
         try unique(d.events.map(\.id), "日程")
         try unique(d.changes.map(\.id), "调课")
+        try unique(d.extras.map(\.id), "额外加课")
         try unique(d.notes.map(\.id), "笔记")
         try unique(d.folders.map(\.id), "文件夹")
         if let id = d.activeSemesterID { try check(d.semesters.contains { $0.id == id }, "当前学期不存在") }
@@ -311,11 +451,21 @@ enum NLValidate {
                   let s = d.semesters.first(where: { $0.id == c.semesterID }),
                   let date = SchoolClock.parse(x.originalDate), ScheduleEngine.baseMatches(c,s,date) else { throw NLFailure("调课原始课程或日期无效") }
             if !x.cancelled {
-                try check(SchoolClock.parse(x.newDate).map(s.contains) ?? false, "补课日期必须在学期内")
-                try check(x.startPeriod >= 1 && x.endPeriod >= x.startPeriod && x.endPeriod <= s.periods.count, "补课节次无效")
+                try check(SchoolClock.parse(x.newDate).map(s.contains) ?? false, "调课目标日期必须在学期内")
+                try check(x.startPeriod >= 1 && x.endPeriod >= x.startPeriod && x.endPeriod <= s.periods.count, "调课节次无效")
             }
         }
+        for x in d.extras {
+            guard let c = d.courses.first(where: { $0.id == x.courseID }),
+                  let s = d.semesters.first(where: { $0.id == c.semesterID }) else { throw NLFailure("加课关联课程不存在") }
+            try check(SchoolClock.parse(x.date).map(s.contains) ?? false, "加课日期必须在学期内")
+            try check(x.startPeriod >= 1 && x.endPeriod >= x.startPeriod && x.endPeriod <= s.periods.count, "加课节次无效")
+        }
+        if let timer=d.timerSession {
+            try check(timer.end > timer.start && timer.end.timeIntervalSince(timer.start) <= 8*3600 && !timer.title.isEmpty, "计时器时间无效")
+        }
         for e in d.events {
+            if let id=e.courseID {try check(d.courses.contains{$0.id==id},"学习事项关联课程不存在")}
             try check(!e.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && e.start < e.end && color(e.color), "个人日程名称、颜色或起止时间无效")
         }
         for f in d.folders { try check(!f.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "文件夹名称不能为空") }
@@ -323,10 +473,20 @@ enum NLValidate {
             if let id = n.folderID { try check(d.folders.contains { $0.id == id }, "笔记所属文件夹不存在") }
             if let id = n.courseID { try check(d.courses.contains { $0.id == id }, "笔记关联课程不存在") }
             try unique(n.attachments.map(\.id), "附件")
+            try unique(n.history.map(\.id), "笔记历史")
+            try check(n.history.count <= 30, "每条笔记最多保留 30 个历史版本")
             try check(n.attachments.allSatisfy { !$0.name.isEmpty && $0.data.count <= 15_000_000 }, "单个附件不能超过 15 MB")
         }
         try check((0...120).contains(d.settings.reminderMinutes) && (1...60).contains(d.settings.liveLead), "提醒时间设置无效")
         try check(["system","light","dark"].contains(d.settings.appearance) && color(d.settings.accent), "外观设置无效")
+        let theme = d.settings.theme
+        try check(["auto","five","seven"].contains(theme.days) && ["auto","compact","comfortable"].contains(theme.density)
+            && ["system","rounded","serif","monospaced"].contains(theme.font)
+            && (8...18).contains(theme.fontSize) && ["soft","outline","solid"].contains(theme.card)
+            && (theme.background == "system" || color(theme.background))
+            && (1...12).contains(theme.palette.count) && theme.palette.allSatisfy(color), "课表主题设置无效")
+        try unique(d.settings.methods, "应用锁方式")
+        try check(d.settings.appLock == !d.settings.methods.isEmpty, "应用锁设置不一致")
     }
 }
 
@@ -336,6 +496,7 @@ struct ScheduleFile: Codable {
     var periods: [Period]
     var courses: [Entry]
     var changes: [Change]?
+    var extraLessons: [Extra]? = nil
     struct Term: Codable { var name: String; var startDate: String; var endDate: String; var holidays: [String]? }
     struct Entry: Codable {
         var id: String
@@ -348,6 +509,14 @@ struct ScheduleFile: Codable {
         var weeks: [Int]
         var color: String?
         var notes: String?
+        var extraOnly: Bool? = nil
+    }
+    struct Extra: Codable {
+        var courseId: String
+        var date: String
+        var startPeriod: Int
+        var endPeriod: Int
+        var location: String?
     }
     struct Change: Codable {
         var courseId: String
@@ -360,7 +529,7 @@ struct ScheduleFile: Codable {
     }
     func materialize() throws -> NLData {
         try NLValidate.check(schemaVersion == 1, "不支持的课表 schemaVersion")
-        try NLValidate.check(courses.count <= 1000 && (changes?.count ?? 0) <= 2000, "课表记录过多")
+        try NLValidate.check(courses.count <= 1000 && (changes?.count ?? 0) <= 2000 && (extraLessons?.count ?? 0) <= 2000, "课表记录过多")
         try NLValidate.unique(courses.map(\.id), "JSON 课程")
         let s = Semester(name: semester.name, startDate: semester.startDate, endDate: semester.endDate, periods: periods, holidays: semester.holidays ?? [])
         var d = NLData(semesters: [s], activeSemesterID: s.id)
@@ -369,7 +538,7 @@ struct ScheduleFile: Codable {
             try NLValidate.check(!e.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "课程 id 不能为空")
             let c = Course(semesterID: s.id, name: e.name, teacher: e.teacher ?? "", location: e.location ?? "",
                            weekday: e.weekday, startPeriod: e.startPeriod, endPeriod: e.endPeriod, weeks: e.weeks,
-                           color: e.color ?? "#6F83BC", notes: e.notes ?? "")
+                           color: e.color ?? "#6F83BC", notes: e.notes ?? "", extraOnly:e.extraOnly)
             d.courses.append(c)
             map[e.id] = c
         }
@@ -378,6 +547,10 @@ struct ScheduleFile: Codable {
             d.changes.append(CourseChange(courseID: c.id, originalDate: x.originalDate, cancelled: x.cancelled,
                                           newDate: x.newDate ?? x.originalDate, startPeriod: x.startPeriod ?? c.startPeriod,
                                           endPeriod: x.endPeriod ?? c.endPeriod, location: x.location ?? c.location))
+        }
+        for x in extraLessons ?? [] {
+            guard let c = map[x.courseId] else { throw NLFailure("加课引用未知课程 \(x.courseId)") }
+            d.extras.append(ExtraLesson(courseID: c.id, date: x.date, startPeriod: x.startPeriod, endPeriod: x.endPeriod, location: x.location ?? c.location))
         }
         try NLValidate.data(d)
         return d
@@ -388,10 +561,12 @@ struct ScheduleFile: Codable {
         return ScheduleFile(schemaVersion: 1, semester: Term(name: s.name, startDate: s.startDate, endDate: s.endDate, holidays: s.holidays),
                             periods: s.periods, courses: cc.map {
             Entry(id: $0.id.uuidString, name: $0.name, teacher: $0.teacher, location: $0.location,
-                  weekday: $0.weekday, startPeriod: $0.startPeriod, endPeriod: $0.endPeriod, weeks: $0.weeks, color: $0.color, notes: $0.notes)
+                  weekday: $0.weekday, startPeriod: $0.startPeriod, endPeriod: $0.endPeriod, weeks: $0.weeks, color: $0.color, notes: $0.notes, extraOnly:$0.extraOnly)
         }, changes: d.changes.filter { ids.contains($0.courseID) }.map {
             Change(courseId: $0.courseID.uuidString, originalDate: $0.originalDate, cancelled: $0.cancelled, newDate: $0.newDate,
                    startPeriod: $0.startPeriod, endPeriod: $0.endPeriod, location: $0.location)
+        }, extraLessons: d.extras.filter { ids.contains($0.courseID) }.map {
+            Extra(courseId: $0.courseID.uuidString, date: $0.date, startPeriod: $0.startPeriod, endPeriod: $0.endPeriod, location: $0.location)
         })
     }
 }
@@ -494,15 +669,16 @@ struct WidgetSnapshot: Codable {
     }
     static func build(_ d: NLData, now: Date = Date()) -> Self {
         let start = SchoolClock.calendar.startOfDay(for: now)
+        let privateMode = d.settings.widgetPrivate || d.settings.appLock
         let items = ScheduleEngine.occurrences(d, from: start, to: SchoolClock.add(15,start), includePersonal: false).map { item -> Occurrence in
             var safe = item
             safe.notes = ""
             safe.teacher = ""
-            if d.settings.widgetPrivate { safe.title = "课程"; safe.location = "" }
+            if privateMode { safe.title = "课程"; safe.location = "" }
             return safe
         }
-        return Self(generatedAt: now, semester: d.activeSemester?.name ?? "未设置学期",
+        return Self(generatedAt: now, semester: privateMode ? "学期" : (d.activeSemester?.name ?? "未设置学期"),
                     semesterStart: d.activeSemester?.startDate, semesterEnd: d.activeSemester?.endDate,
-                    items: items, privacy: d.settings.widgetPrivate)
+                    items: items, privacy: privateMode)
     }
 }
