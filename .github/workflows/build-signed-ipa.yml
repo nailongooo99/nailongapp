@@ -1,0 +1,57 @@
+name: nailong · Signed IPA (Ad Hoc)
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        type: choice
+        description: App configuration
+        options: [full, lite]
+        default: full
+      confirm:
+        type: boolean
+        description: I have configured the Apple distribution certificate and device profiles
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  signed:
+    if: inputs.confirm == true
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select iOS 27.2 SDK
+        run: |
+          set -euo pipefail
+          XCODE=/Applications/Xcode_27.2.app/Contents/Developer
+          if [ ! -d "$XCODE" ]; then XCODE=/Applications/Xcode_27.2.0.app/Contents/Developer; fi
+          test -d "$XCODE"
+          sudo xcode-select --switch "$XCODE"
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "27.2"
+          command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Test domain and persistence
+        run: |
+          bash Scripts/test-domain.sh
+          bash Scripts/test-persistence.sh
+      - name: Archive and export Ad Hoc IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_APP_PROFILE_BASE64: ${{ secrets.APPLE_APP_PROFILE_BASE64 }}
+          APPLE_WIDGET_PROFILE_BASE64: ${{ secrets.APPLE_WIDGET_PROFILE_BASE64 }}
+          APPLE_SHARE_PROFILE_BASE64: ${{ secrets.APPLE_SHARE_PROFILE_BASE64 }}
+          NAILONG_BUNDLE_ID: ${{ vars.NAILONG_BUNDLE_ID }}
+          NAILONG_APP_GROUP: ${{ vars.NAILONG_APP_GROUP }}
+        run: bash Scripts/build-signed.sh "${{ inputs.variant }}"
+      - name: Upload signed installation package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nailong-v1.0.0-${{ inputs.variant }}-signed
+          path: dist/*-signed.ipa*
+          retention-days: 14
+          if-no-files-found: error
