@@ -1,0 +1,53 @@
+name: nailong
+options:
+  bundleIdPrefix: app.nailong
+  deploymentTarget:
+    iOS: '16.0'
+  createIntermediateGroups: true
+  developmentLanguage: zh_CN
+  defaultConfig: Release
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+    SWIFT_VERSION: '5.0'
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: 1.0.0
+    CURRENT_PROJECT_VERSION: '1'
+    NAILONG_BUNDLE_ID: app.nailong.personal
+    NAILONG_APP_GROUP: group.app.nailong.personal
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: 'NO'
+    TARGETED_DEVICE_FAMILY: '1'
+    ENABLE_USER_SCRIPT_SANDBOXING: 'YES'
+    SUPPORTS_MACCATALYST: 'NO'
+targets:
+  nailong:
+    type: application
+    platform: iOS
+    sources:
+    - path: App
+      excludes:
+      - Resources
+    - path: Shared
+    - path: App/Resources
+      buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: nailong
+        PRODUCT_BUNDLE_IDENTIFIER: $(NAILONG_BUNDLE_ID)
+        INFOPLIST_FILE: Config/Lite-Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        LD_RUNPATH_SEARCH_PATHS:
+        - $(inherited)
+        - '@executable_path/Frameworks'
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) NAILONG_LITE
+schemes:
+  nailong:
+    build:
+      targets:
+        nailong: all
+    run:
+      config: Debug
+    archive:
+      config: Release

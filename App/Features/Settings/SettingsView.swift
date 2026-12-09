@@ -1,0 +1,357 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+struct SettingsView:View {
+    @EnvironmentObject private var store:AppStore
+    var body:some View{
+        List{
+            Section{
+                HStack(spacing:14){
+                    ZStack{RoundedRectangle(cornerRadius:15).fill(Color.accentColor.gradient).frame(width:60,height:60)
+                        Image(systemName:"graduationcap.fill").font(.system(size:28)).foregroundStyle(.white)}
+                    VStack(alignment:.leading,spacing:5){Text("nailong").font(.title2.bold());Text("让学习与生活，井然有序。").font(.caption).foregroundStyle(.secondary)}
+                }.padding(.vertical,6)
+            }
+            Section("教学管理"){
+                NavigationLink{SemesterManager()}label:{Label("学期管理",systemImage:"calendar")}
+                NavigationLink{ActivePeriodSettings()}label:{Label("课表设置",systemImage:"clock")}
+                NavigationLink{ChangesList()}label:{Label("调课与停课",systemImage:"calendar.badge.clock")}
+            }
+            Section("系统集成"){
+                NavigationLink{CalendarSettings()}label:{Label("Apple 日历同步",systemImage:"calendar.badge.checkmark")}
+                NavigationLink{ReminderSettings()}label:{Label("课程与日程提醒",systemImage:"bell")}
+                NavigationLink{LiveSettings()}label:{Label("实时活动",systemImage:"timer")}
+                NavigationLink{WidgetSettings()}label:{Label("桌面与锁屏小组件",systemImage:"square.grid.2x2")}
+            }
+            Section("个性化与隐私"){
+                NavigationLink{AppearanceSettings()}label:{Label("外观与主题",systemImage:"paintpalette")}
+                NavigationLink{PrivacySettings()}label:{Label("隐私与安全",systemImage:"lock.shield")}
+            }
+            Section("数据管理"){
+                NavigationLink{BackupSettings()}label:{Label("导入、导出与备份恢复",systemImage:"externaldrive")}
+                NavigationLink{StorageSettings()}label:{Label("存储空间",systemImage:"internaldrive")}
+            }
+            Section("关于"){
+                NavigationLink{AboutView()}label:{Label("关于 nailong",systemImage:"info.circle")}
+            }
+        }.navigationTitle("设置")
+    }
+}
+struct SemesterManager:View {
+    @EnvironmentObject private var store:AppStore
+    @State private var editing:Semester?
+    @State private var deleting:Semester?
+    var body:some View{
+        List{
+            Section("当前学期"){
+                if store.data.semesters.isEmpty{
+                    EmptyState(icon:"calendar",title:"未创建学期",subtitle:"可以创建学期或从课程页面导入 JSON。")
+                }
+                ForEach(store.data.semesters){s in
+                    HStack{
+                        Button{
+                            store.perform{$0.activeSemesterID=s.id}
+                        }label:{
+                            Image(systemName:store.data.activeSemesterID==s.id ? "checkmark.circle.fill" : "circle")
+                                .font(.title3).foregroundStyle(Color.accentColor)
+                        }.buttonStyle(.plain).accessibilityLabel("设为当前学期")
+                        VStack(alignment:.leading,spacing:4){
+                            Text(s.name).font(.headline)
+                            Text("\(s.startDate) — \(s.endDate)").font(.caption).foregroundStyle(.secondary)
+                            Text("\(s.weekCount) 周 · \(s.periods.count) 节/日").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button{editing=s}label:{Image(systemName:"square.and.pencil")}.buttonStyle(.borderless)
+                    }.swipeActions{
+                        Button(role:.destructive){deleting=s}label:{Label("删除",systemImage:"trash")}
+                    }
+                }
+            }
+            Section{Button("新建学期"){editing = .draft()}}
+        }.navigationTitle("学期管理")
+            .sheet(item:$editing){s in NavigationStack{SemesterEditor(term:s)}}
+            .confirmationDialog("删除学期？",isPresented:Binding(get:{deleting != nil},set:{if !$0{deleting=nil}}),titleVisibility:.visible){
+                Button("删除学期",role:.destructive){if let s=deleting{store.deleteTerm(s.id)};deleting=nil}
+                Button("取消",role:.cancel){deleting=nil}
+            }message:{Text("将删除该学期的课程和调课记录，笔记正文仍保留。")}
+    }
+}
+struct ActivePeriodSettings:View {
+    @EnvironmentObject private var store:AppStore
+    @State private var term:Semester?
+    var body:some View{
+        Group{
+            if let term{
+                PeriodEditor(periods:Binding(get:{self.term?.periods ?? term.periods},set:{self.term?.periods=$0}))
+            }else{EmptyState(icon:"clock",title:"尚未设置学期",subtitle:"先在学期管理中创建或选择学期。")}
+        }.navigationTitle("课表设置")
+            .toolbar{ToolbarItem(placement:.confirmationAction){
+                Button("保存"){if let term,store.saveTerm(term){store.message="课表时间已保存"}}.disabled(term==nil)
+            }}
+            .onAppear{term=store.data.activeSemester}.storeAlert()
+    }
+}
+struct ReminderSettings:View {
+    @EnvironmentObject private var store:AppStore
+    var body:some View{
+        Form{
+            Section("本地提醒"){
+                Toggle("启用课程及日程提醒",isOn:Binding(get:{store.data.settings.reminders},set:{store.requestNotifications($0)}))
+                Stepper("提前 \(store.data.settings.reminderMinutes) 分钟",value:Binding(get:{store.data.settings.reminderMinutes},set:{v in store.updateSettings{$0.reminderMinutes=v}}),in:0...120,step:5)
+                LabeledContent("状态",value:store.reminderStatus)
+                Button("重新安排提醒"){store.refresh()}
+            }
+            Section{
+                Text("使用 iOS 本地通知。提前注册后，无需软件挂后台；每次打开软件或修改课表会滚动安排最近 60 条。未安排的远期事项需要之后打开软件续排。专注模式及通知权限可能影响展示。").font(.footnote).foregroundStyle(.secondary)
+                Button("打开系统通知设置"){openAppSettings()}
+            }
+        }.navigationTitle("课程提醒")
+    }
+}
+struct CalendarSettings:View{
+    @EnvironmentObject private var store:AppStore
+    @State private var disable=false
+    var body:some View{
+        Form{
+            Section("单向同步"){
+                Toggle("同步到 Apple 日历",isOn:Binding(get:{store.data.settings.calendarSync},set:{enabled in if enabled{store.setCalendar(true)}else{disable=true}}))
+                LabeledContent("状态",value:store.calendarStatus)
+                Button("立即同步"){if store.data.settings.calendarSync{store.syncCalendar()}else{store.setCalendar(true)}}
+                Button("打开系统设置"){openAppSettings()}
+            }
+            Section("同步规则"){
+                Text("nailong 是唯一主数据源。将当前学期和个人事项同步到独立的 nailong 课程与日程日历，使用系统默认可写日历账户；不可用时尝试本地或 CalDAV 账户。")
+                Text("应用修改和打开时自动同步。仅更新或删除带 nailong 标记的事件；不会写入其他日历。修改 Apple 日历不会反向改写 nailong。")
+                Text("开启需要完整日历权限。若系统日历账户支持 iCloud 等同步，可由系统跨设备同步。")
+            }.font(.footnote).foregroundStyle(.secondary)
+        }.navigationTitle("Apple 日历")
+            .confirmationDialog("关闭日历同步",isPresented:$disable,titleVisibility:.visible){
+                Button("关闭并保留已同步事件"){store.setCalendar(false)}
+                Button("关闭并删除 nailong 事件",role:.destructive){store.setCalendar(false,remove:true)}
+                Button("取消",role:.cancel){}
+            }.storeAlert()
+    }
+}
+struct LiveSettings:View{
+    @EnvironmentObject private var store:AppStore
+    var body:some View{
+        Form{
+            #if NAILONG_LITE
+            Section{Text("当前为精简版，未安装 Widget Extension；请使用完整版本。").foregroundStyle(.secondary)}
+            #else
+            if #available(iOS 16.1,*){
+                Section("实时活动"){
+                    Toggle("启用锁屏与灵动岛",isOn:Binding(get:{store.data.settings.liveActivities},set:{v in store.updateSettings{$0.liveActivities=v}}))
+                    Toggle("自动安排下一节课",isOn:Binding(get:{store.data.settings.autoLive},set:{v in store.updateSettings{$0.autoLive=v}}))
+                        .disabled(!store.data.settings.liveActivities)
+                    Stepper("提前 \(store.data.settings.liveLead) 分钟",value:Binding(get:{store.data.settings.liveLead},set:{v in store.updateSettings{$0.liveLead=v}}),in:1...60)
+                    LabeledContent("状态",value:store.liveStatus)
+                    Button("结束全部实时活动"){store.endLive()}
+                }
+                Section{
+                    if #available(iOS 26.0,*){Text("当前系统支持预定下一节课程的实时活动。打开软件时安排，系统到时启动，即使 App 已进入后台。")}
+                    else{Text("当前系统支持手动启动实时活动；自动模式仅在打开软件、且进入提醒时间窗时启动。请配合本地通知。")}
+                    Text("倒计时由系统绘制，不需要每秒运行 App。实时活动限时 8 小时；服务器不能在免费签名下通过 APNs 更新它。课程结束后界面显示已结束，应用下次打开时清理。灵动岛需要支持该功能的机型。")
+                    Button("打开系统设置"){openAppSettings()}
+                }.font(.footnote).foregroundStyle(.secondary)
+            }else{EmptyState(icon:"timer",title:"需要 iOS 16.1+",subtitle:"iOS 16.0 可继续使用本地提醒。")}
+            #endif
+        }.navigationTitle("实时活动")
+    }
+}
+struct WidgetSettings:View{
+    @EnvironmentObject private var store:AppStore
+    var body:some View{
+        Form{
+            Section("数据展示"){
+                Toggle("隐私模式（隐藏课程名与地点）",isOn:Binding(get:{store.data.settings.widgetPrivate},set:{v in store.updateSettings{$0.widgetPrivate=v}}))
+                Text(store.widgetStatus).font(.footnote).foregroundStyle(.secondary)
+                Button("刷新小组件数据"){store.publishWidget()}
+            }
+            Section("如何添加"){
+                Text("长按主屏幕 → 编辑 / 添加小组件 → 搜索 nailong → 选择尺寸。锁屏小组件请在锁屏自定义页面添加。")
+                Text("支持下一节课、今日课程、学期进度和锁屏课程提示。数据由 App Groups 共享快照提供，WidgetKit 使用时间线刷新。实时倒计时由系统绘制，刷新频率由系统控制。")
+                Text("若提示共享容器不可用，请检查完整 IPA 内扩展签名及 App Groups 是否一致。精简版无小组件。")
+            }.font(.footnote).foregroundStyle(.secondary)
+        }.navigationTitle("小组件")
+    }
+}
+struct AppearanceSettings:View{
+    @EnvironmentObject private var store:AppStore
+    @State private var draftHex="#6F83BC"
+    var body:some View{
+        Form{
+            Section("系统外观"){
+                Picker("外观",selection:Binding(get:{store.data.settings.appearance},set:{v in store.updateSettings{$0.appearance=v}})){
+                    Text("跟随系统").tag("system");Text("浅色").tag("light");Text("深色").tag("dark")
+                }.pickerStyle(.inline)
+            }
+            Section("主题颜色"){
+                HexPicker(hex:$draftHex)
+                Button("应用主题色"){store.updateSettings{$0.accent=draftHex}}.disabled(!NLValidate.color(draftHex))
+                Text("新系统自动使用原生系统导航材质；旧系统沿用原生 SwiftUI 外观。").font(.footnote).foregroundStyle(.secondary)
+            }
+        }.navigationTitle("外观设置").onAppear{draftHex=store.data.settings.accent}.storeAlert()
+    }
+}
+struct PrivacySettings:View{
+    @EnvironmentObject private var store:AppStore
+    @State private var busy=false
+    var body:some View{
+        Form{
+            Section("应用锁"){
+                Toggle("面容 ID / 触控 ID / 密码",isOn:Binding(get:{store.data.settings.appLock},set:setLock)).disabled(busy)
+                Text("在软件进入后台后锁定主界面。应用锁不会加密导出的文件，也不会阻止系统日历、通知、实时活动或桌面小组件显示已授权的数据。").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("隐私"){
+                Text("核心数据仅保存在设备本地。无账号、广告、统计或网络请求；Apple 日历同步是可选系统能力。备份文件未额外加密，请妥善保存。")
+                Text("建议同时开启小组件隐私模式，并根据需要在系统设置中隐藏通知预览。")
+            }.font(.footnote).foregroundStyle(.secondary)
+        }.navigationTitle("隐私与安全").storeAlert()
+    }
+    func setLock(_ enabled:Bool){
+        busy=true
+        Task{
+            defer{busy=false}
+            do{try await AppAuthentication.authorize();store.updateSettings{$0.appLock=enabled}}
+            catch{store.report(error)}
+        }
+    }
+}
+struct BackupPreview:Identifiable{
+    var id=UUID()
+    var file:BackupFile
+}
+struct BackupSettings:View{
+    @EnvironmentObject private var store:AppStore
+    @State private var exporting:ExportItem?
+    @State private var importing=false
+    @State private var preview:BackupPreview?
+    var body:some View{
+        List{
+            Section("课表 JSON"){
+                Button("下载课表导入模板"){template()}
+                Button("导出当前学期 JSON"){
+                    do{
+                        guard let s=store.data.activeSemester else{throw NLFailure("请先设置学期")}
+                        exporting=ExportItem(name:"nailong-\(FileAccess.safeName(s.name)).json",type:.json,data:try NLJSON.encode(ScheduleFile.make(store.data,s)))
+                    }catch{store.report(error)}
+                }
+                Text("导入请前往课程页左上角菜单。模板可交给 AI，将课程表图片、文字或表格转换成符合 schemaVersion 1 的 JSON 文件。").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("完整数据备份"){
+                Button{backup()}label:{Label("导出完整备份",systemImage:"square.and.arrow.up")}
+                Button{importing=true}label:{Label("从备份恢复",systemImage:"square.and.arrow.down")}
+                Text("包含所有学期、课程、日程、笔记、标签、文件夹、附件及偏好设置。备份为版本化 JSON，附件以 Base64 编码。未额外加密。").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("恢复保护"){
+                Text("恢复前会先保存一份原数据快照到本机文稿目录。支持按 ID 合并（保留本地同 ID 数据）或替换。导入失败不会覆盖现有数据库。")
+                Text("替换恢复保留本机应用锁设置，关闭日历自动同步，防止错误的账户或日历映射。")
+            }.font(.footnote).foregroundStyle(.secondary)
+        }.navigationTitle("备份与恢复")
+            .fileImporter(isPresented:$importing,allowedContentTypes:[.json]){result in
+                do{
+                    let file=try NLJSON.decode(BackupFile.self,FileAccess.read(result.get()))
+                    _=try file.checked()
+                    preview=BackupPreview(file:file)
+                }catch{store.report(error)}
+            }
+            .sheet(item:$exporting){ExportSheet(item:$0)}
+            .sheet(item:$preview){p in RestoreSheet(preview:p)}
+            .storeAlert()
+    }
+    func backup(){
+        do{exporting=ExportItem(name:"nailong-backup-\(SchoolClock.day(Date())).json",type:.json,data:try NLJSON.encode(BackupFile(data:store.data)))}
+        catch{store.report(error)}
+    }
+    func template(){
+        do{
+            guard let url=Bundle.main.url(forResource:"course-template",withExtension:"json")else{throw NLFailure("内置模板不存在")}
+            exporting=ExportItem(name:"nailong-course-template.json",type:.json,data:try Data(contentsOf:url))
+        }catch{store.report(error)}
+    }
+}
+struct RestoreSheet:View{
+    @EnvironmentObject private var store:AppStore
+    @Environment(\.dismiss) private var dismiss
+    let preview:BackupPreview
+    @State private var merge=true
+    @State private var confirm=false
+    var body:some View{
+        NavigationStack{
+            Form{
+                Section("备份内容"){
+                    LabeledContent("导出时间",value:preview.file.exportedAt.formatted())
+                    LabeledContent("学期",value:"\(preview.file.data.semesters.count)")
+                    LabeledContent("课程",value:"\(preview.file.data.courses.count)")
+                    LabeledContent("日程",value:"\(preview.file.data.events.count)")
+                    LabeledContent("笔记",value:"\(preview.file.data.notes.count)")
+                    LabeledContent("附件",value:"\(preview.file.data.notes.reduce(0){$0+$1.attachments.count})")
+                }
+                Section("恢复方式"){
+                    Picker("方式",selection:$merge){Text("合并（保留本地）").tag(true);Text("替换全部数据").tag(false)}.pickerStyle(.inline)
+                    Text(merge ? "同 ID 记录保留本地版本；若关联冲突导致验证失败，不会写入。" : "现有内容将替换为备份中的数据。恢复前将创建安全备份。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }.navigationTitle("恢复预览")
+                .toolbar{
+                    ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}
+                    ToolbarItem(placement:.confirmationAction){Button("恢复"){confirm=true}}
+                }
+                .confirmationDialog("确认恢复？",isPresented:$confirm,titleVisibility:.visible){
+                    Button("确认恢复",role:merge ? nil : .destructive){
+                        if store.restore(preview.file.data,merge:merge){dismiss()}
+                    }
+                }.storeAlert()
+        }
+    }
+}
+struct StorageSettings:View{
+    @EnvironmentObject private var store:AppStore
+    @State private var purge=false
+    var body:some View{
+        List{
+            Section("数据"){
+                LabeledContent("学期",value:"\(store.data.semesters.count)")
+                LabeledContent("课程",value:"\(store.data.courses.count)")
+                LabeledContent("笔记",value:"\(store.data.notes.count)")
+                let bytes=store.data.notes.flatMap(\.attachments).reduce(0){$0+$1.data.count}
+                LabeledContent("附件大小",value:ByteCountFormatter.string(fromByteCount:Int64(bytes),countStyle:.file))
+                LabeledContent("最近删除",value:"\(store.data.notes.filter{$0.deleted != nil}.count)")
+            }
+            Section{Button("清空最近删除",role:.destructive){purge=true}}
+        }.navigationTitle("存储空间").confirmationDialog("永久删除回收站内容？",isPresented:$purge,titleVisibility:.visible){
+            Button("永久删除",role:.destructive){store.perform{$0.notes.removeAll{$0.deleted != nil}}}
+            Button("取消",role:.cancel){}
+        }
+    }
+}
+struct AboutView:View{
+    var body:some View{
+        List{
+            Section{
+                VStack(spacing:10){
+                    Image(systemName:"graduationcap.fill").font(.system(size:52)).foregroundStyle(Color.accentColor)
+                    Text("nailong").font(.largeTitle.bold())
+                    Text("让学习与生活，井然有序。").foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity).padding(.vertical,18)
+                LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.0")
+                LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "1")
+                LabeledContent("最低系统",value:"iOS 16.0")
+                #if NAILONG_LITE
+                LabeledContent("版本类型",value:"Lite")
+                #else
+                LabeledContent("版本类型",value:"Full")
+                #endif
+            }
+            Section("说明"){
+                Text("完全原生 SwiftUI · Core Data · 本地优先。")
+                Text("无需登录和付费开发者账号即可进行基础功能自签测试。系统扩展及共享容器必须由安装工具正确签名。")
+                Text("源码与 GitHub Actions 配置见随项目附带的 README。此软件未内置第三方统计 SDK。")
+            }.font(.footnote).foregroundStyle(.secondary)
+        }.navigationTitle("关于软件")
+    }
+}
+@MainActor func openAppSettings(){
+    if let url=URL(string:UIApplication.openSettingsURLString){UIApplication.shared.open(url)}
+}

@@ -1,0 +1,132 @@
+import SwiftUI
+
+struct HomeView: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var edit: HomeEdit?
+    @State private var selected: Occurrence?
+    enum HomeEdit: String, Identifiable {
+        case semester, course, event, note
+        var id: String { rawValue }
+    }
+    var body: some View {
+        ScrollView {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let now = context.date
+                let items = ScheduleEngine.day(store.data, now)
+                let courses = items.filter { $0.courseID != nil }
+                let next = courses.first { $0.end > now }
+                let done = courses.filter { $0.end <= now }.count
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(now.formatted(.dateTime.year().month().day().weekday(.wide))).font(.subheadline).foregroundStyle(.secondary)
+                        if let s = store.data.activeSemester, let a = SchoolClock.parse(s.startDate) {
+                            Text(s.contains(now) ? "\(s.name) · 第 \(SchoolClock.week(now,start:a)) 教学周" : "\(s.name) · 非教学日期")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    if let next {
+                        Button { selected = next } label: {
+                            InfoCard {
+                                Label(next.start <= now ? "正在上课" : "下一节课程", systemImage: "graduationcap.fill").font(.subheadline.weight(.medium)).foregroundStyle(Color.accentColor)
+                                Text(next.title).font(.title.bold()).foregroundStyle(.primary)
+                                Text([NLFormat.range(next), next.location, next.teacher].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                Divider()
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(next.start <= now ? "距离下课" : "距离上课").foregroundStyle(.secondary)
+                                    Spacer()
+                                    CourseTimer(start: next.start,end: next.end,now: now).font(.title2.weight(.semibold)).foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }.buttonStyle(.plain)
+                        if store.data.settings.liveActivities {
+                            HStack {
+                                Button { store.startLive(next) } label: { Label("启动实时活动", systemImage: "timer") }
+                                    .buttonStyle(.bordered)
+                                if #available(iOS 26, *), next.start.addingTimeInterval(-Double(store.data.settings.liveLead * 60)) > now {
+                                    Button { store.startLive(next, scheduled: true) } label: { Label("预约", systemImage: "clock.badge.checkmark") }
+                                        .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    } else {
+                        InfoCard {
+                            EmptyState(icon: "sun.max", title: store.data.activeSemester == nil ? "开始你的第一个学期" : courses.isEmpty ? "今天没有课程" : "今日课程已结束",
+                                       subtitle: store.data.activeSemester == nil ? "创建学期，或从 JSON 导入课表。" : "给自己留一点时间，整理笔记或休息吧。")
+                            if store.data.activeSemester == nil {
+                                Button("创建学期") { edit = .semester }.buttonStyle(.borderedProminent)
+                            }
+                        }
+                    }
+                    InfoCard {
+                        HStack {
+                            Text("今日课程").font(.headline)
+                            Spacer()
+                            Text("\(done)/\(courses.count) 已结束").font(.caption).foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: Double(done), total: Double(max(courses.count,1)))
+                        if courses.isEmpty { Text("没有排课").font(.subheadline).foregroundStyle(.secondary) }
+                        ForEach(courses) { item in
+                            Button { selected = item } label: { OccurrenceRow(item:item,now:now) }.buttonStyle(.plain)
+                            if item.id != courses.last?.id { Divider() }
+                        }
+                    }
+                    let personal = items.filter { $0.eventID != nil }
+                    InfoCard {
+                        HStack {
+                            Text("今日事项").font(.headline)
+                            Spacer()
+                            Button { edit = .event } label: { Image(systemName: "plus.circle") }
+                        }
+                        if personal.isEmpty { Text("暂无个人日程").foregroundStyle(.secondary).font(.subheadline) }
+                        ForEach(personal) { item in
+                            HStack {
+                                Button {
+                                    store.perform { d in if let i = d.events.firstIndex(where: { $0.id == item.eventID }) { d.events[i].done.toggle() } }
+                                } label: { Image(systemName: item.done ? "checkmark.circle.fill" : "circle").font(.title3) }.buttonStyle(.plain)
+                                Button { selected = item } label: { OccurrenceRow(item:item,now:now) }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    HStack {
+                        quick("添加课程", "calendar.badge.plus") { edit = store.data.activeSemester == nil ? .semester : .course }
+                        quick("添加日程", "clock.badge.plus") { edit = .event }
+                        quick("记录笔记", "square.and.pencil") { edit = .note }
+                    }
+                }.padding(16)
+            }
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("今天")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button { edit = store.data.activeSemester == nil ? .semester : .course } label: { Label("添加课程", systemImage: "calendar.badge.plus") }
+                    Button { edit = .event } label: { Label("添加日程", systemImage: "clock") }
+                    Button { edit = .note } label: { Label("新建笔记", systemImage: "square.and.pencil") }
+                } label: { Image(systemName: "plus.circle").font(.title3) }
+            }
+        }
+        .sheet(item: $edit) { item in
+            NavigationStack {
+                switch item {
+                case .semester: SemesterEditor(term: .draft())
+                case .course:
+                    if let s = store.data.activeSemester { CourseEditor(course: Course(semesterID: s.id, endPeriod: min(2,s.periods.count),weeks:Array(1...max(1,s.weekCount))), semester:s) }
+                case .event: EventEditor(event: PersonalEvent())
+                case .note: NoteEditor(note: Note())
+                }
+            }
+        }
+        .sheet(item: $selected) { item in NavigationStack { OccurrenceDetail(item:item) } }
+    }
+    func quick(_ text: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.title2)
+                Text(text).font(.caption)
+            }.frame(maxWidth:.infinity).padding(.vertical,16)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius:16))
+        }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+    }
+}
